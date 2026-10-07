@@ -235,7 +235,7 @@ class TerminalInputView(context: Context) : EditText(context) {
 
         private var batchEditDepth = 0
         private var outerBatchBeforeText: String? = null
-        private var outerBatchHadDirectEmission = false
+        private var outerBatchHadHandledMutation = false
         private var directMutationDepth = 0
         private var caretOffset = 0
         private var imeSelectionDirty = false
@@ -326,12 +326,7 @@ class TerminalInputView(context: Context) : EditText(context) {
         }
 
         private fun clearImeBuffer() {
-            val editable = getEditable()
-            val mirrorCaret = Selection.getSelectionEnd(editable).coerceAtLeast(0)
-            BaseInputConnection.removeComposingSpans(editable)
-            if (editable.isNotEmpty()) editable.clear()
-            Selection.setSelection(editable, 0)
-            moveImeCaret(mirrorCaret)
+            clearMirrorSilently()
             logConn("clearImeBuffer")
             // Enter, newline commits and accessory keys only reset our mirror and
             // report the new selection. Restarting the editor here also reset
@@ -416,7 +411,7 @@ class TerminalInputView(context: Context) : EditText(context) {
             )
 
             if (before != after) {
-                outerBatchHadDirectEmission = true
+                outerBatchHadHandledMutation = true
             }
 
             reconcileAndEmitMutation(source, before, after)
@@ -437,7 +432,13 @@ class TerminalInputView(context: Context) : EditText(context) {
             val editable = getEditable()
             val mirrorCaret = Selection.getSelectionEnd(editable).coerceAtLeast(0)
             BaseInputConnection.removeComposingSpans(editable)
-            if (editable.isNotEmpty()) editable.clear()
+            if (editable.isNotEmpty()) {
+                // This is local bookkeeping, not a user deletion. In particular,
+                // an unchanged candidate commit or finishComposingText emits no
+                // diff, so the outer batch must not replay this clear as deletes.
+                outerBatchHadHandledMutation = true
+                editable.clear()
+            }
             Selection.setSelection(editable, 0)
             moveImeCaret(mirrorCaret)
             logConn("clearMirrorSilently")
@@ -603,7 +604,7 @@ class TerminalInputView(context: Context) : EditText(context) {
         override fun beginBatchEdit(): Boolean {
             if (batchEditDepth == 0) {
                 outerBatchBeforeText = getEditable().toString()
-                outerBatchHadDirectEmission = false
+                outerBatchHadHandledMutation = false
             }
             batchEditDepth += 1
             logConn("beginBatchEdit depth=$batchEditDepth")
@@ -622,17 +623,17 @@ class TerminalInputView(context: Context) : EditText(context) {
             if (batchEditDepth == 0) {
                 val batchBefore = outerBatchBeforeText
                 outerBatchBeforeText = null
-                val hadDirectEmission = outerBatchHadDirectEmission
-                outerBatchHadDirectEmission = false
+                val hadHandledMutation = outerBatchHadHandledMutation
+                outerBatchHadHandledMutation = false
 
                 if (directMutationDepth > 0 && batchBefore != editableAfter) {
                     // This outer batch is closing inside a direct mutation callback
                     // (commitText/setComposingText/delete). That callback will emit
                     // the diff once it regains control after super.* returns.
-                    outerBatchHadDirectEmission = true
+                    outerBatchHadHandledMutation = true
                 }
 
-                if (batchBefore != null && batchBefore != editableAfter && !hadDirectEmission && directMutationDepth == 0) {
+                if (batchBefore != null && batchBefore != editableAfter && !hadHandledMutation && directMutationDepth == 0) {
                     logConn(
                         "endBatchEdit reconcile before=${view.describeText(batchBefore)} after=${view.describeText(editableAfter)}",
                     )
