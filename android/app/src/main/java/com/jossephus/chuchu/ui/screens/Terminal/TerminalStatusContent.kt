@@ -61,10 +61,13 @@ internal fun TerminalDisconnectedContent(
     onBack: () -> Unit,
     onReconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Shortcut to the tmux manager; still useful while the tab is disconnected. */
+    tmuxEntry: @Composable () -> Unit = {},
 ) {
     if (isStrip) {
         Column(modifier = modifier.fillMaxSize()) {
             tabStrip()
+            tmuxEntry()
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -90,6 +93,7 @@ internal fun TerminalDisconnectedContent(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            tmuxEntry()
             if (errorMessage != null) {
                 TerminalRecoveryActions(
                     message = errorMessage,

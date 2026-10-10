@@ -74,6 +74,7 @@ internal fun TerminalConnectedContent(
     onShowLocalShellFilesUnsupported: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    tmuxEntry: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -217,6 +218,7 @@ internal fun TerminalConnectedContent(
             if (tabMode == TerminalTabMode.Strip) {
                 tabStrip()
             }
+            tmuxEntry()
 
             if (tabMode == TerminalTabMode.Strip && tabs.isEmpty()) {
                 Box(

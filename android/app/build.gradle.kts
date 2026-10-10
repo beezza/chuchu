@@ -101,6 +101,8 @@ android {
                     providers.gradleProperty("roborazzi.test.record").orElse("false").get(),
                 )
             }
+            // Compose + multi-SDK Robolectric tests exceed Gradle's default 512 MiB test heap.
+            all { it.maxHeapSize = "2g" }
         }
     }
 }
@@ -138,6 +140,7 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.junit)
     implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

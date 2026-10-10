@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +55,7 @@ import com.jossephus.chuchu.R
 import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.service.terminal.SessionStatus
 import com.jossephus.chuchu.service.terminal.TabSpec
 import com.jossephus.chuchu.ui.components.ChuButton
@@ -354,6 +357,7 @@ fun TerminalScreen(
             )
         }
     val multiplexerState by vm.multiplexerState.collectAsStateWithLifecycle()
+    val tmuxManagerState by vm.tmuxManager.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(ui.terminalFontSizeSp) {
         settingsRepo.setTerminalFontSize(ui.terminalFontSizeSp)
@@ -677,6 +681,7 @@ fun TerminalScreen(
                 },
                 onBack = { vm.dismissMultiplexerRecovery(onBack) },
                 onReconnect = vm::reconnect,
+                tmuxEntry = { TmuxManagerEntry(activeTab?.spec, vm.tmuxManager::open) },
                 modifier = screenInsetsModifier,
             )
         }
@@ -729,6 +734,7 @@ fun TerminalScreen(
                     onNewConnection = openAnotherSessionForCurrentHost,
                     onShowLocalShellFilesUnsupported = { showLocalShellFilesUnsupported() },
                     onOpenSettings = onOpenSettings,
+                    tmuxEntry = { TmuxManagerEntry(activeTab?.spec, vm.tmuxManager::open) },
                     modifier = screenInsetsModifier,
                 )
             } else {
@@ -747,6 +753,10 @@ fun TerminalScreen(
                 )
             }
         }
+    }
+
+    if (tmuxManagerState.sourceTabId == activeTabId) {
+        TmuxSessionManager(tmuxManagerState, vm.tmuxManager)
     }
 
     BackHandler(enabled = ui.showGlobalTabManager) { ui.showGlobalTabManager = false }
@@ -782,5 +792,16 @@ fun TerminalScreen(
                 vm.switchToMultiplexerSession(name, multiplexerState.sessionsSourceTabId)
             },
         )
+    }
+}
+@Composable
+internal fun TmuxManagerEntry(spec: TabSpec?, onOpen: () -> Unit) {
+    if (spec?.multiplexer != MultiplexerType.Tmux || !spec.usesRuntimeMultiplexer) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+        ChuButton(onClick = onOpen, variant = ChuButtonVariant.Ghost, bracketed = true,
+            contentDescription = "Open tmux session manager",
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp, minWidth = 48.dp)) {
+            ChuText("tmux sessions", style = ChuTypography.current.label, color = ChuColors.current.accent)
+        }
     }
 }

@@ -3,6 +3,33 @@ package com.jossephus.chuchu.service.multiplexer
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.Transport
 
+/** Full tmux session metadata for the session manager; the plugin API keeps only name/attached. */
+data class TmuxSessionInfo(
+    val name: String,
+    val attached: Boolean,
+    val identity: TmuxSessionIdentity? = null,
+    val clientCount: Int = if (attached) 1 else 0,
+    val windowCount: Int? = null,
+    val createdAt: Long? = null,
+    val workingDirectory: String? = null,
+    val activePaneId: String? = null,
+)
+
+/** IDs are unique only within one tmux server lifetime. */
+data class TmuxSessionIdentity(
+    val id: String,
+    val serverPid: Long,
+    val serverStartedAt: Long,
+    val createdAt: Long,
+) {
+    val token: String get() = "$serverPid:$serverStartedAt:$createdAt:$id"
+}
+
+fun filterMultiplexerSessions(
+    sessions: List<TmuxSessionInfo>,
+    query: String,
+): List<TmuxSessionInfo> = sessions.filter { it.name.contains(query, ignoreCase = true) }
+
 sealed interface MultiplexerAvailability {
     data object Available : MultiplexerAvailability
     data class Missing(val multiplexer: MultiplexerType) : MultiplexerAvailability

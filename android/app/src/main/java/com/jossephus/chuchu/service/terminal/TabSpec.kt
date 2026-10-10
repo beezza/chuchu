@@ -7,6 +7,7 @@ import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.Registry
 import com.jossephus.chuchu.plugin.api.MultiplexerProvider
 import com.jossephus.chuchu.service.ssh.SshJumpHost
+import com.jossephus.chuchu.service.multiplexer.TmuxSessionIdentity
 
 data class TabSpec(
     val hostId: Long? = null,
@@ -27,6 +28,7 @@ data class TabSpec(
     val jumpHost: SshJumpHost? = null,
     val transportId: String? = null,
     val transportTarget: TransportTarget? = null,
+    val tmuxSessionIdentity: TmuxSessionIdentity? = null,
 ) {
     val attachedTargetHint: String?
         get() = transportTarget?.takeUnless { it.creates }?.value
@@ -96,3 +98,8 @@ data class TransportTarget(
     val value: String,
     val creates: Boolean = false,
 )
+
+/** Profile IDs alone cannot distinguish edited endpoints or ad-hoc hosts with null IDs. */
+fun TabSpec.sameEndpoint(other: TabSpec): Boolean =
+    hostId == other.hostId && host == other.host && port == other.port && username == other.username &&
+        transport == other.transport && multiplexer == other.multiplexer
