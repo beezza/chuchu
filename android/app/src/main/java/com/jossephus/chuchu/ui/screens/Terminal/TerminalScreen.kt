@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Terminal
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -105,6 +106,7 @@ import com.jossephus.chuchu.ui.terminal.TerminalCanvas
 import com.jossephus.chuchu.ui.terminal.TerminalCustomAction
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
 import com.jossephus.chuchu.ui.terminal.TerminalInputView
+import com.jossephus.chuchu.ui.terminal.TerminalLink
 import com.jossephus.chuchu.ui.terminal.TerminalSelection
 import com.jossephus.chuchu.ui.terminal.TerminalSelectionHandle
 import com.jossephus.chuchu.ui.terminal.TerminalSelectionState
@@ -931,6 +933,20 @@ fun TerminalScreen(
                         }
                     }
 
+                    // Links come from remote output, so the URL is shown for
+                    // confirmation instead of launching a browser on a stray tap.
+                    var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
+
+                    fun openLink(url: String) {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addCategory(Intent.CATEGORY_BROWSABLE)
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
                     fun copySelection() {
                         val text = selectionState?.text ?: return
                         clipboard?.setPrimaryClip(ClipData.newPlainText("terminal selection", text))
@@ -1292,11 +1308,41 @@ fun TerminalScreen(
                                     onResize = vm::onCanvasSizeChanged,
                                     onTap = requestInputFocus,
                                     onPrimaryClick = vm::onPrimaryMouseClick,
+                                    onLinkTap = { link -> pendingLink = link },
                                     onAppSelectionDrag = vm::onAppSelectionDrag,
                                     onScroll = vm::onScroll,
                                     onFontSizeChange = { sizeSp -> terminalFontSizeSp = sizeSp },
                                     onSelectionChanged = { state -> selectionState = state },
                                 )
+
+                                pendingLink?.let { link ->
+                                    ChuDialog(
+                                        title = "Open link?",
+                                        confirmLabel = "Open",
+                                        onConfirm = {
+                                            pendingLink = null
+                                            openLink(link.url)
+                                        },
+                                        onDismiss = { pendingLink = null },
+                                    ) {
+                                        ChuText(link.url, style = typography.body)
+                                        ChuButton(
+                                            onClick = {
+                                                clipboard?.setPrimaryClip(
+                                                    ClipData.newPlainText("link", link.url),
+                                                )
+                                                Toast.makeText(context, "Copied link", Toast.LENGTH_SHORT)
+                                                    .show()
+                                                pendingLink = null
+                                            },
+                                            variant = ChuButtonVariant.Ghost,
+                                            bracketed = true,
+                                            borderColor = colors.textMuted,
+                                        ) {
+                                            ChuText("Copy", style = typography.label, color = colors.textMuted)
+                                        }
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),

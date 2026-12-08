@@ -47,6 +47,13 @@ With a hardware keyboard in the terminal:
 Each press performs the action once; holding the keys does not paste repeatedly.
 `Ctrl+C` and `Ctrl+V` without Shift remain terminal input.
 
+### Links
+
+Tap an `http://`, `https://` or `www.` URL shown in the terminal to open it.
+A confirmation shows the full URL with **Open** and **Copy** choices, because
+the text comes from the remote host. URLs wrapped onto the next row are joined,
+and Japanese or other non-ASCII text directly after a URL is not included.
+
 ## Status
 
 Chuchu is in active development. I am daily driving it and improving any issues i found in the way. Join the journey and report any bugs you find. And I welcome any contributions.
