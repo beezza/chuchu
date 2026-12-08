@@ -46,6 +46,7 @@ import com.jossephus.chuchu.ui.terminal.ChuchuKeyBindings
 import com.jossephus.chuchu.ui.terminal.CustomActionModifier
 import com.jossephus.chuchu.ui.terminal.ModifierState
 import com.jossephus.chuchu.ui.terminal.TerminalCanvas
+import com.jossephus.chuchu.ui.terminal.TerminalLink
 import com.jossephus.chuchu.ui.terminal.TerminalCustomAction
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
 import com.jossephus.chuchu.ui.terminal.TerminalInputView
@@ -216,6 +217,9 @@ internal fun TerminalViewport(
     val liveState by vm.sessionState.collectAsStateWithLifecycle()
     val snapshot = liveState.snapshot ?: return
 
+    var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
+    LaunchedEffect(sessionState.handle) { pendingLink = null }
+
     Box(modifier = modifier) {
         TerminalCanvas(
             snapshot = snapshot,
@@ -245,7 +249,9 @@ internal fun TerminalViewport(
             onScroll = vm::onScroll,
             onFontSizeChange = { sizeSp -> ui.terminalFontSizeSp = sizeSp },
             onSelectionChanged = { state -> ui.selectionState = state },
+            onLinkTap = { link -> pendingLink = link },
         )
+        pendingLink?.let { link -> TerminalLinkDialog(link, onDismiss = { pendingLink = null }) }
 
         TerminalStatusBadges(
             // A released tab reattaching keeps its last screen; say it is catching up.

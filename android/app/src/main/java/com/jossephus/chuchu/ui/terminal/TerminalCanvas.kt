@@ -70,6 +70,8 @@ fun TerminalCanvas(
         { _, _, _, _, _, _ -> },
     onTap: () -> Unit = {},
     onPrimaryClick: (x: Float, y: Float) -> Unit = { _, _ -> },
+    // Null disables link detection, e.g. for read-only previews.
+    onLinkTap: ((TerminalLink) -> Unit)? = null,
     onAppSelectionDrag: (action: Int, x: Float, y: Float) -> Unit = { _, _, _ -> },
     onScroll: (delta: Int, x: Float, y: Float) -> Unit = { _, _, _ -> },
     minFontSizeSp: Float = 1f,
@@ -198,6 +200,7 @@ fun TerminalCanvas(
     val currentOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val currentOnTap = rememberUpdatedState(onTap)
     val currentOnPrimaryClick = rememberUpdatedState(onPrimaryClick)
+    val currentOnLinkTap = rememberUpdatedState(onLinkTap)
     val currentOnAppSelectionDrag = rememberUpdatedState(onAppSelectionDrag)
     val currentOnScroll = rememberUpdatedState(onScroll)
     val currentOnFontSizeChange = rememberUpdatedState(onFontSizeChange)
@@ -422,8 +425,20 @@ fun TerminalCanvas(
                                                 }
                                             }
                                         } else {
+                                            val link = currentOnLinkTap.value?.let {
+                                                s.cellAt(
+                                                    tapPos.x,
+                                                    tapPos.y,
+                                                    currentCellWidth.value,
+                                                    currentCellHeight.value,
+                                                )?.let { cell -> s.linkAt(cell) }
+                                            }
                                             if (currentSelectionState.value != null) {
                                                 currentOnSelectionChange.value(null)
+                                            } else if (link != null) {
+                                                // A link tap is consumed by the host so the
+                                                // app does not also receive a mouse click.
+                                                currentOnLinkTap.value?.invoke(link)
                                             } else {
                                                 currentOnPrimaryClick.value(tapPos.x, tapPos.y)
                                                 currentOnTap.value()
