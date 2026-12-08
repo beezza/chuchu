@@ -275,6 +275,8 @@ internal fun TerminalViewport(
             inputViewRef = inputViewRef,
             inputMethodManager = inputMethodManager,
             disableAutocorrect = disableAutocorrect,
+            onCopy = onCopySelection,
+            onPaste = onPaste,
             onText = { text ->
                 if (!chuchuKeys.handleText(text)) {
                     vm.dispatchTextWithModifierState(text, modifierState)

@@ -23,7 +23,12 @@ internal fun TerminalHiddenInput(
     onKey: (key: Int, codepoint: Int, mods: Int, action: Int, charCode: Int) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Hardware Ctrl+Shift+C / Ctrl+Shift+V; plain Ctrl+C/V stay terminal input. */
+    onCopy: () -> Unit = {},
+    onPaste: () -> Unit = {},
 ) {
+    val currentOnCopy = rememberUpdatedState(onCopy)
+    val currentOnPaste = rememberUpdatedState(onPaste)
     val currentOnText = rememberUpdatedState(onText)
     val currentOnKey = rememberUpdatedState(onKey)
     val currentOnFocusChanged = rememberUpdatedState(onFocusChanged)
@@ -33,6 +38,8 @@ internal fun TerminalHiddenInput(
             TerminalInputView(viewContext)
                 .apply {
                     onTerminalText = { text -> currentOnText.value(text) }
+                    onTerminalCopy = { currentOnCopy.value() }
+                    onTerminalPaste = { currentOnPaste.value() }
                     onTerminalKey = { key, codepoint, mods, action, charCode ->
                         currentOnKey.value(key, codepoint, mods, action, charCode)
                     }

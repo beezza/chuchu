@@ -35,6 +35,18 @@ Chuchu is a native Android SSH client powered by libghostty, a terminal-first Co
 - encrypted local import/export backups for SSH keys and server profiles
 - beautiful and working terminal renderer with fully working resize, scrollback, focus, modifier keys, mouse actions 
 
+### Clipboard shortcuts
+
+With a hardware keyboard in the terminal:
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+C` | Copy selected terminal text to the Android clipboard. No selection leaves the clipboard unchanged. |
+| `Ctrl+Shift+V` | Paste the Android clipboard using the terminal's existing bracketed-paste handling. |
+
+Each press performs the action once; holding the keys does not paste repeatedly.
+`Ctrl+C` and `Ctrl+V` without Shift remain terminal input.
+
 ## Status
 
 Chuchu is in active development. I am daily driving it and improving any issues i found in the way. Join the journey and report any bugs you find. And I welcome any contributions.
