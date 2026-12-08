@@ -1541,6 +1541,8 @@ fun TerminalScreen(
                                             .also { view -> inputViewRef.value = view }
                                     },
                                     update = { view ->
+                                        view.onTerminalCopy = ::copySelection
+                                        view.onTerminalPaste = { pasteClipboard() }
                                         if (inputViewRef.value == null) {
                                             inputViewRef.value = view
                                         }

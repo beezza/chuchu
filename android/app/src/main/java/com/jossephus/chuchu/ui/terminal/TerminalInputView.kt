@@ -24,6 +24,12 @@ class TerminalInputView(context: Context) : EditText(context) {
 
     var onTerminalText: ((String) -> Unit)? = null
     var onTerminalKey: ((Int, Int, Int, Int, Int) -> Unit)? = null
+    var onTerminalCopy: (() -> Unit)? = null
+    var onTerminalPaste: (() -> Unit)? = null
+
+    // Remember consumed presses so releasing Ctrl/Shift first cannot leak a
+    // release event to applications using enhanced keyboard protocols.
+    private var clipboardShortcutKeys = 0
 
     /**
      * When true, suppress IME text input. Used to prevent double-sends
@@ -135,6 +141,41 @@ class TerminalInputView(context: Context) : EditText(context) {
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        handleClipboardShortcut(event) || super.dispatchKeyEvent(event)
+
+    private fun handleClipboardShortcut(event: KeyEvent): Boolean {
+        val keyBit = when (event.keyCode) {
+            KeyEvent.KEYCODE_C -> 1
+            KeyEvent.KEYCODE_V -> 2
+            else -> return false
+        }
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                // A fresh press also clears stale state if focus loss hid key-up.
+                if (event.repeatCount == 0) {
+                    clipboardShortcutKeys = clipboardShortcutKeys and keyBit.inv()
+                }
+                if (
+                    !event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) &&
+                        clipboardShortcutKeys and keyBit == 0
+                ) return false
+                clipboardShortcutKeys = clipboardShortcutKeys or keyBit
+                if (event.repeatCount == 0) {
+                    if (event.keyCode == KeyEvent.KEYCODE_C) onTerminalCopy?.invoke()
+                    else onTerminalPaste?.invoke()
+                }
+                return true
+            }
+            KeyEvent.ACTION_UP -> {
+                if (clipboardShortcutKeys and keyBit == 0) return false
+                clipboardShortcutKeys = clipboardShortcutKeys and keyBit.inv()
+                return true
+            }
+            else -> return false
+        }
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         logInput(
@@ -501,6 +542,7 @@ class TerminalInputView(context: Context) : EditText(context) {
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (view.handleClipboardShortcut(event)) return true
             logConn(
                 "sendKeyEvent action=${event.action} keyCode=${event.keyCode} unicode=${event.unicodeChar} meta=${event.metaState} flags=${event.flags}",
             )
