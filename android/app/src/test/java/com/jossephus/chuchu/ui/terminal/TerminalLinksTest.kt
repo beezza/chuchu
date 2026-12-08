@@ -70,6 +70,37 @@ class TerminalLinksTest {
         assertNull(snapshot.linkAt(30))
     }
 
+    @Test
+    fun joinsTuiWrappedUrlWithRightMarginAndIndent() {
+        // Claude Code-style wrap at 46 columns: text stops four cells short
+        // of the edge and the continuation row keeps the 2-cell indent.
+        val snapshot = snapshotOf(
+            cols = 46,
+            "  https://github.com/ghostty-org/ghostty/b",
+            "  lob/main/README.md",
+            "  next paragraph",
+        )
+        val expected = "https://github.com/ghostty-org/ghostty/blob/main/README.md"
+        assertEquals(expected, snapshot.linkAt(10)!!.url)
+        val fromSecondRow = snapshot.linkAt(46 + 5)!!
+        assertEquals(expected, fromSecondRow.url)
+        assertEquals(2..(46 + 19), fromSecondRow.cells)
+        assertNull(snapshot.linkAt(46 * 2 + 4))
+    }
+
+    @Test
+    fun doesNotJoinDeeplyIndentedOrNonUrlContinuation() {
+        val deepIndent = snapshotOf(
+            cols = 30,
+            "  https://example.com/abcdefgh",
+            "            continued",
+        )
+        assertEquals("https://example.com/abcdefgh", deepIndent.linkAt(5)!!.url)
+
+        val japanese = snapshotOf(cols = 30, "  https://example.com/abcdefgh", "  を参照")
+        assertEquals("https://example.com/abcdefgh", japanese.linkAt(5)!!.url)
+    }
+
     /** Builds a snapshot where each string fills one row; wide chars get a spacer. */
     private fun snapshotOf(cols: Int, vararg rowTexts: String): TerminalSnapshot {
         val rows = rowTexts.size
