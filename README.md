@@ -52,7 +52,9 @@ Each press performs the action once; holding the keys does not paste repeatedly.
 Tap an `http://`, `https://` or `www.` URL shown in the terminal to open it.
 A confirmation shows the full URL with **Open** and **Copy** choices, because
 the text comes from the remote host. URLs wrapped onto the next row are joined,
-and Japanese or other non-ASCII text directly after a URL is not included.
+including TUI wraps such as Claude Code's that leave a small right margin and
+indent the continuation row. Japanese or other non-ASCII text directly after a
+URL is not included.
 
 ## Status
 

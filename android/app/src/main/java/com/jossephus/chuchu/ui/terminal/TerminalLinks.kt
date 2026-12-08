@@ -13,11 +13,11 @@ data class TerminalLink(
 /**
  * Returns the link under [cellIndex], or null when the cell is not part of a URL.
  *
- * The snapshot carries no soft-wrap flags, so a URL that the terminal wrapped
- * onto following rows is reassembled heuristically: a row whose last cell holds
- * visible text is treated as continuing onto the next row. A false join only
- * matters when a URL ends exactly at the right edge and unrelated text starts
- * the next row, which is rare compared with long wrapped URLs.
+ * The snapshot carries no soft-wrap flags, and TUIs such as Claude Code wrap
+ * long URLs themselves with a right margin and an indented continuation row,
+ * so wrapped URLs are reassembled heuristically; see [rowContinuesOnNext].
+ * Trailing blanks of a row and the indentation of its continuation are left
+ * out of the joined text so the pieces form one URL.
  */
 fun TerminalSnapshot.linkAt(cellIndex: Int): TerminalLink? {
     if (cols <= 0 || rows <= 0 || cellIndex !in codepoints.indices) return null
@@ -31,12 +31,17 @@ fun TerminalSnapshot.linkAt(cellIndex: Int): TerminalLink? {
     // cellOfChar[i] is the viewport cell that produced text[i]; wide glyphs
     // and grapheme clusters map several UTF-16 units back to one cell.
     val cellOfChar = ArrayList<Int>((lastRow - firstRow + 1) * cols)
-    for (index in firstRow * cols until (lastRow + 1) * cols) {
-        if (isSpacerContinuation(index)) continue
-        val cp = codepoints[index]
-        val glyph = if (cp == 0) " " else glyphAt(index)
-        text.append(glyph)
-        repeat(glyph.length) { cellOfChar.add(index) }
+    for (row in firstRow..lastRow) {
+        val fromCol = if (row == firstRow) 0 else firstContentCol(row) ?: 0
+        val toCol = if (row == lastRow) cols - 1 else lastContentCol(row) ?: (cols - 1)
+        for (col in fromCol..toCol) {
+            val index = row * cols + col
+            if (isSpacerContinuation(index)) continue
+            val cp = codepoints[index]
+            val glyph = if (cp == 0) " " else glyphAt(index)
+            text.append(glyph)
+            repeat(glyph.length) { cellOfChar.add(index) }
+        }
     }
 
     val match = findLinkAt(text, cellOfChar.indexOf(cellIndex).takeIf { it >= 0 } ?: return null)
@@ -106,11 +111,51 @@ private fun isBalanced(text: CharSequence, from: Int, closeAt: Int, open: Char, 
     return depth >= 0
 }
 
+/**
+ * True when [row] looks like it wraps onto the next row: its text reaches the
+ * right edge (allowing [WRAP_EDGE_SLACK] blank cells for TUI margins), ends in
+ * a URL character, and the next row continues with a URL character after at
+ * most [MAX_CONTINUATION_INDENT] cells of indentation. A URL that happens to
+ * end near the edge followed by a wrapped ASCII word can be joined wrongly;
+ * the confirmation dialog shows the full URL so that case is visible.
+ */
 private fun TerminalSnapshot.rowContinuesOnNext(row: Int): Boolean {
-    val last = row * cols + cols - 1
-    val cp = codepoints[last]
-    return cp != 0 && cp != ' '.code
+    if (row + 1 >= rows) return false
+    val last = lastContentCol(row) ?: return false
+    if (last < cols - 1 - WRAP_EDGE_SLACK) return false
+    if (!isLinkChar(codepoints[row * cols + last])) return false
+    val first = firstContentCol(row + 1) ?: return false
+    if (first > MAX_CONTINUATION_INDENT) return false
+    return isLinkChar(codepoints[(row + 1) * cols + first])
 }
+
+private fun TerminalSnapshot.lastContentCol(row: Int): Int? {
+    for (col in cols - 1 downTo 0) if (!isBlankCell(row * cols + col)) return col
+    return null
+}
+
+private fun TerminalSnapshot.firstContentCol(row: Int): Int? {
+    for (col in 0 until cols) if (!isBlankCell(row * cols + col)) return col
+    return null
+}
+
+private fun TerminalSnapshot.isBlankCell(index: Int): Boolean {
+    val cp = codepoints[index]
+    return cp == 0 || (cp == ' '.code && !isSpacerContinuation(index))
+}
+
+private fun isLinkChar(cp: Int): Boolean = cp < 0x80 && cp.toChar() in LINK_CHARS
+
+// Claude Code leaves up to four blank cells at the right edge when it wraps
+// (measured on a 235-column pane: wrapped prose ends at columns 231-232).
+private const val WRAP_EDGE_SLACK = 4
+
+// Covers Claude Code's message indent (2), list hanging indents (4) and
+// tool-call continuation lines (5) while rejecting unrelated indented blocks.
+private const val MAX_CONTINUATION_INDENT = 8
+
+private const val LINK_CHARS =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%"
 
 // http(s) URLs plus bare www. hosts; other schemes (file://, intent:) would
 // resolve on the phone rather than the remote host, so they are not linked. Restricted to RFC 3986 ASCII
