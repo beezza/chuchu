@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -214,9 +215,11 @@ internal fun TerminalViewport(
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
-    // Read here rather than by the screen, so a new frame of output recomposes only the viewport.
-    val liveState by vm.sessionState.collectAsStateWithLifecycle()
-    val snapshot = liveState.snapshot ?: return
+    val hasSnapshot by vm.hasSnapshot.collectAsStateWithLifecycle()
+    if (!hasSnapshot) return
+    val liveState = vm.sessionState.collectAsStateWithLifecycle()
+    val initialSnapshot = vm.sessionState.value.snapshot ?: return
+    val snapshot = remember(liveState) { LatestSnapshotState(liveState, initialSnapshot) }
 
     var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
     val linkScope = rememberCoroutineScope()
@@ -258,7 +261,8 @@ internal fun TerminalViewport(
         TerminalStatusBadges(
             // A released tab reattaching keeps its last screen; say it is catching up.
             // The viewport only draws once there is a snapshot, so Connecting here means reattaching.
-            isReattaching = liveState.status == SessionStatus.Connecting,
+            // Read from the chrome state: the live state changes on every frame of output.
+            isReattaching = sessionState.status == SessionStatus.Connecting,
             isReconnecting = isReconnecting,
             reconnectAttempt = sessionState.reconnectAttempt,
             duplicateLoading = duplicateLoading,
@@ -346,6 +350,19 @@ internal fun TerminalViewport(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
         )
     }
+}
+
+private class LatestSnapshotState(
+    private val source: State<SessionState>,
+    initial: TerminalSnapshot,
+) : State<TerminalSnapshot> {
+    private var last = initial
+
+    override val value: TerminalSnapshot
+        get() {
+            source.value.snapshot?.let { last = it }
+            return last
+        }
 }
 
 @Composable

@@ -57,6 +57,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
 
 enum class SessionStatus {
@@ -157,6 +159,9 @@ class TerminalSessionEngine(
     private var lastSnapshotAtMs = 0L
     private var snapshotScheduled = false
     private var snapshotJob: Job? = null
+    private val readWake = Channel<Unit>(Channel.CONFLATED)
+    private var lastInputAtMs = 0L
+    private var viewportAtActive = true
     private val snapshotIntervalMs = 16L
     private val renderHold = RenderHoldGate()
     private var renderHoldJob: Job? = null
@@ -580,6 +585,7 @@ class TerminalSessionEngine(
                 return@launch
             }
             bridge.nativeScroll(handle, delta, x, y)
+            viewportAtActive = false
             flushPtyWrites()
             requestSnapshot(force = true)
         }
@@ -587,8 +593,9 @@ class TerminalSessionEngine(
 
     fun scrollToActive() {
         scope.launch(dispatcher) {
-            if (handle == 0L) return@launch
+            if (handle == 0L || viewportAtActive) return@launch
             bridge.nativeScrollToActive(handle)
+            viewportAtActive = true
             requestSnapshot(force = true)
         }
     }
@@ -789,6 +796,8 @@ class TerminalSessionEngine(
             }
             snapshotScheduled = false
             renderHold.release()
+            snapshotJob?.cancel()
+            snapshotJob = null
             title = null
             pwd = null
             programStatus.clear()
@@ -938,7 +947,7 @@ class TerminalSessionEngine(
             if (chunk.isEmpty()) {
                 // Adaptive poll: stay snappy while data is flowing, back off when
                 // idle so a quiet session doesn't spin at 500 wakeups/sec.
-                delay(idleReadDelayMs(System.currentTimeMillis() - lastActivityMs))
+                awaitReadable(lastActivityMs)
                 continue
             }
             lastActivityMs = System.currentTimeMillis()
@@ -955,7 +964,7 @@ class TerminalSessionEngine(
                 break
             }
             if (chunk.isEmpty()) {
-                delay(idleReadDelayMs(System.currentTimeMillis() - lastActivityMs))
+                awaitReadable(lastActivityMs)
                 continue
             }
             lastActivityMs = System.currentTimeMillis()
@@ -1001,7 +1010,7 @@ class TerminalSessionEngine(
         paintPace.onBytes(chunk.size, SystemClock.elapsedRealtime())
         val wasImageLoading = bridge.nativeIsImageLoading(handle)
         flushPtyWrites(fromRemoteOutput = true)
-        bridge.nativeWriteRemote(handle, chunk)
+        traceSection("term.feed") { bridge.nativeWriteRemote(handle, chunk) }
         flushPtyWrites(fromRemoteOutput = true)
         val isImageLoading = bridge.nativeIsImageLoading(handle)
         when {
@@ -1081,7 +1090,7 @@ class TerminalSessionEngine(
 
             // Adaptive cadence: Mosh's retransmit/heartbeat timers are coarse, so
             // backing the pump off while idle is safe and avoids a 500 Hz spin.
-            delay(idleReadDelayMs(System.currentTimeMillis() - lastActivityMs))
+            awaitReadable(lastActivityMs)
         }
         Log.d("TerminalSession", "MOSH: read loop exited after $loopCount iterations")
         return failureCode
@@ -1486,11 +1495,15 @@ class TerminalSessionEngine(
     }
 
     private fun writeRemote(data: ByteArray) {
-        when (lastConnectionParams?.transport) {
-            Transport.Mosh -> moshService.sendInput(data)
-            Transport.LocalShell -> localShellService.write(data)
-            Transport.Plugin -> pluginConnection?.write(data)
-            else -> nativeSsh.write(data)
+        lastInputAtMs = System.currentTimeMillis()
+        readWake.trySend(Unit)
+        traceSection("term.write") {
+            when (lastConnectionParams?.transport) {
+                Transport.Mosh -> moshService.sendInput(data)
+                Transport.LocalShell -> localShellService.write(data)
+                Transport.Plugin -> pluginConnection?.write(data)
+                else -> nativeSsh.write(data)
+            }
         }
     }
 
@@ -1586,6 +1599,12 @@ class TerminalSessionEngine(
     // MIN while data is flowing (snappy echo), ramping to MAX once quiet so an idle
     // terminal stops spinning. The first byte after idle restores MIN within one
     // MAX interval.
+    private suspend fun awaitReadable(lastActivityMs: Long) {
+        val lastEventMs = maxOf(lastActivityMs, lastInputAtMs)
+        val waitMs = idleReadDelayMs(System.currentTimeMillis() - lastEventMs)
+        withTimeoutOrNull(waitMs) { readWake.receive() }
+    }
+
     private fun idleReadDelayMs(idleForMs: Long): Long =
         when {
             idleForMs < ACTIVE_WINDOW_MS -> MIN_READ_DELAY_MS
@@ -1640,6 +1659,9 @@ class TerminalSessionEngine(
             maxOf(snapshotIntervalMs, paintPace.paintIntervalFloorMs(SystemClock.elapsedRealtime()))
         if (force || elapsed >= intervalMs) {
             snapshotScheduled = false
+            // A forced paint supersedes the pending one; letting both run paints twice.
+            snapshotJob?.cancel()
+            snapshotJob = null
             emitSnapshot()
             lastSnapshotAtMs = now
             return
@@ -1668,11 +1690,16 @@ class TerminalSessionEngine(
             lastSnapshotAtMs = System.currentTimeMillis()
             return
         }
+        traceSection("term.emitSnapshot") { emitSnapshotTraced() }
+    }
+
+    private fun emitSnapshotTraced() {
         try {
-            val raw = bridge.nativeSnapshot(handle)
-            val rawImages = bridge.nativeSnapshotImages(handle)
-            images = TerminalSnapshot.parseImages(rawImages)
-            val snap = TerminalSnapshot.fromByteBuffer(raw, images)
+            val raw = traceSection("term.nativeSnapshot") { bridge.nativeSnapshot(handle) }
+            images = traceSection("term.images") {
+                TerminalSnapshot.parseImages(bridge.nativeSnapshotImages(handle))
+            }
+            val snap = traceSection("term.parseSnapshot") { TerminalSnapshot.fromByteBuffer(raw, images) }
             val nextTitle = bridge.nativePollTitle(handle)
             val nextPwd = bridge.nativePollPwd(handle)
             val nextClipboard = bridge.nativePollClipboard(handle)
