@@ -60,6 +60,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -80,6 +82,7 @@ import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.model.MultiplexerType
+import com.jossephus.chuchu.service.terminal.ForwardableLink
 import com.jossephus.chuchu.service.terminal.SessionStatus
 import com.jossephus.chuchu.service.terminal.TabSpec
 import com.jossephus.chuchu.ui.components.ChuButton
@@ -123,8 +126,10 @@ import com.jossephus.chuchu.ui.theme.toTerminalPaletteBytes
 import com.jossephus.chuchu.ui.security.requireUserVerification
 import com.jossephus.chuchu.ui.security.VerificationResult
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -156,6 +161,22 @@ private fun TerminalViewModel.dispatchTextWithModifierState(
         }
     }
 }
+
+/**
+ * Width of the left-edge strip where a rightward drag opens the session drawer.
+ * Wider than the system back-gesture inset (about 24-32 dp) so drags that begin
+ * just inside it reach the app even where gesture exclusion does not apply.
+ */
+private val DRAWER_EDGE_WIDTH = 48.dp
+
+/**
+ * Android honours at most 200 dp of back-gesture exclusion per edge, so the
+ * drawer claims that much around the middle of the left edge.
+ */
+private val DRAWER_GESTURE_EXCLUSION_HEIGHT = 200.dp
+
+/** Forward setups faster than this open the browser without a progress toast. */
+private const val FORWARD_PROGRESS_DELAY_MS = 400L
 
 @Composable
 private fun TerminalCustomActionsFab(
@@ -367,6 +388,9 @@ fun TerminalScreen(
     var passphraseFromPicker by remember { mutableStateOf(false) }
     var showTabSheet by remember { mutableStateOf(false) }
     var showGlobalTabManager by remember { mutableStateOf(false) }
+    val sessionDrawer = rememberSessionDrawerState()
+    val drawerWidth =
+        (LocalConfiguration.current.screenWidthDp.dp * 0.85f).coerceAtMost(320.dp)
     var hasSeenTabsForHost by remember(hostId, openLocalShell) { mutableStateOf(false) }
     var focusedTabIndex by remember { mutableStateOf(0) }
     var localShellFilesMessage by remember { mutableStateOf<String?>(null) }
@@ -843,8 +867,32 @@ fun TerminalScreen(
                     return false
                 }
 
-                Box(modifier = screenInsetsModifier.fillMaxSize()) {
-                    LaunchedEffect(ghosttyTheme, colors, isDarkTheme) {
+                Box(
+                    modifier =
+                        screenInsetsModifier
+                            .fillMaxSize()
+                            .sessionDrawerEdgeSwipe(
+                                state = sessionDrawer,
+                                drawerWidth = drawerWidth,
+                                edgeWidth = DRAWER_EDGE_WIDTH,
+                                onDragStart = {
+                                    context
+                                        .getSystemService(InputMethodManager::class.java)
+                                        ?.hideSoftInputFromWindow(keepAwakeView.windowToken, 0)
+                                },
+                            )
+                ) {
+                    // Keeps the system back gesture from taking drags meant for
+                    // the drawer. It has no pointer input, so taps pass through.
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .width(DRAWER_EDGE_WIDTH)
+                            .height(DRAWER_GESTURE_EXCLUSION_HEIGHT)
+                            .systemGestureExclusion()
+                    )
+                    // Keyed on the handle too: a newly opened session has its own
+                    // terminal that has not received the theme colours yet.
+                    LaunchedEffect(ghosttyTheme, colors, isDarkTheme, sessionState.handle) {
                         vm.onColorSchemeChanged(isDarkTheme)
                         vm.onDefaultColorsChanged(
                             fg =
@@ -936,6 +984,10 @@ fun TerminalScreen(
                     // Links come from remote output, so the URL is shown for
                     // confirmation instead of launching a browser on a stray tap.
                     var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
+                    // Resolved when the dialog opens so it can name the server
+                    // whose localhost the link points at.
+                    val pendingForward =
+                        remember(pendingLink) { pendingLink?.let { vm.forwardableLink(it.url) } }
 
                     fun openLink(url: String) {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -944,6 +996,35 @@ fun TerminalScreen(
                             context.startActivity(intent)
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    fun openForwardedLink(link: ForwardableLink) {
+                        scope.launch {
+                            // Only announce slow setups; a queued progress toast
+                            // would otherwise delay the error toast behind it.
+                            var progressToast: Toast? = null
+                            val progress = launch {
+                                delay(FORWARD_PROGRESS_DELAY_MS)
+                                progressToast = Toast.makeText(
+                                    context,
+                                    "Forwarding ${link.target.label} from ${link.hostLabel}…",
+                                    Toast.LENGTH_SHORT,
+                                ).also { it.show() }
+                            }
+                            val result = runCatching { vm.openForward(link) }
+                            progress.cancel()
+                            progressToast?.cancel()
+                            result.exceptionOrNull()?.let { error ->
+                                if (error is CancellationException) throw error
+                                Toast.makeText(
+                                    context,
+                                    error.message ?: "Could not forward ${link.target.label}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                return@launch
+                            }
+                            openLink(result.getOrThrow())
                         }
                     }
 
@@ -1320,12 +1401,24 @@ fun TerminalScreen(
                                         title = "Open link?",
                                         confirmLabel = "Open",
                                         onConfirm = {
+                                            val forward = pendingForward
                                             pendingLink = null
-                                            openLink(link.url)
+                                            if (forward != null) {
+                                                openForwardedLink(forward)
+                                            } else {
+                                                openLink(link.url)
+                                            }
                                         },
                                         onDismiss = { pendingLink = null },
                                     ) {
                                         ChuText(link.url, style = typography.body)
+                                        pendingForward?.let { forward ->
+                                            ChuText(
+                                                "On ${forward.hostLabel}. Opens through an SSH tunnel.",
+                                                style = typography.label,
+                                                color = colors.textMuted,
+                                            )
+                                        }
                                         ChuButton(
                                             onClick = {
                                                 clipboard?.setPrimaryClip(
@@ -1902,6 +1995,50 @@ fun TerminalScreen(
             onMultiplexerAttach = { name ->
                 vm.switchToMultiplexerSession(name, multiplexerState.sessionsSourceTabId)
             },
+        )
+    }
+
+    // Drawn last so it covers the tab manager and tmux overlays too.
+    val drawerTab = activeTab
+    if (drawerTab != null) {
+        val drawerSessions =
+            remember(tabs, drawerTab.spec.sessionKey) {
+                tabs.filter { it.spec.sessionKey == drawerTab.spec.sessionKey }
+            }
+        val drawerUsesTmux =
+            drawerTab.spec.multiplexer == MultiplexerType.Tmux &&
+                drawerTab.spec.usesRuntimeMultiplexer
+        TerminalSessionDrawer(
+            state = sessionDrawer,
+            drawerWidth = drawerWidth,
+            title = drawerTab.spec.tabLabel,
+            subtitle = terminalTabEndpointLabel(drawerTab),
+            sessions = drawerSessions,
+            activeTabId = activeTabId,
+            onSelectSession = { id ->
+                vm.selectTab(id)
+                vm.selectConnectionTab(ConnectionTab.Terminal)
+            },
+            onCloseSession = vm::closeTab,
+            onNewSession = openAnotherSessionForCurrentHost,
+            actions =
+                buildList {
+                    if (filesSupported) {
+                        add(SessionDrawerAction("files") { vm.selectConnectionTab(ConnectionTab.Files) })
+                    }
+                    if (drawerUsesTmux) add(SessionDrawerAction("tmux sessions", vm.tmuxManager::open))
+                    add(
+                        SessionDrawerAction("all tabs") {
+                            if (tabMode == TerminalTabMode.Strip) {
+                                showGlobalTabManager = true
+                            } else {
+                                showTabSheet = true
+                            }
+                        }
+                    )
+                    add(SessionDrawerAction("settings", onOpenSettings))
+                    add(SessionDrawerAction("hosts", onBack))
+                },
         )
     }
 }

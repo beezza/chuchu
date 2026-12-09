@@ -3,6 +3,7 @@ package com.jossephus.chuchu.service.terminal
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.service.multiplexer.MultiplexerRegistry
@@ -10,9 +11,16 @@ import com.jossephus.chuchu.service.multiplexer.RemoteMultiplexerSession
 import com.jossephus.chuchu.service.multiplexer.TmuxSessionService
 import com.jossephus.chuchu.service.multiplexer.TmuxSessionIdentity
 import kotlinx.coroutines.withTimeout
+import com.jossephus.chuchu.service.forward.LocalLinkTarget
+import com.jossephus.chuchu.service.forward.PortForwardManager
+import com.jossephus.chuchu.service.forward.SshForwardTransport
+import com.jossephus.chuchu.service.ssh.HostKeyCheck
 import com.jossephus.chuchu.service.ssh.HostKeyStore
+import com.jossephus.chuchu.service.ssh.NativeSshService
+import kotlinx.coroutines.withContext
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +39,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** A tapped loopback link that must be reached through the tab's SSH server. */
+class ForwardableLink(val target: LocalLinkTarget, internal val spec: TabSpec) {
+    val hostLabel: String
+        get() = spec.tabLabel
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TerminalSessionRepository private constructor(application: Application) {
     private enum class Osc52ClipboardPolicy {
@@ -46,6 +60,7 @@ class TerminalSessionRepository private constructor(application: Application) {
     private val tailscaleStatusChecker = TailscaleStatusChecker(appContext)
     private val clipboard = appContext.getSystemService(ClipboardManager::class.java)
     private val osc52ClipboardPolicy = Osc52ClipboardPolicy.Deny
+    private val portForwards = PortForwardManager()
 
     private fun publishTerminalClipboard(tabId: String, text: String) {
         if (!canPublishTerminalClipboard(tabId)) return
@@ -369,7 +384,89 @@ class TerminalSessionRepository private constructor(application: Application) {
             _activeTabId.value = nextSameHost?.id ?: remaining.firstOrNull()?.id
         }
         tab.engine.dispose()
+        val endpoint = tab.spec.forwardEndpoint()
+        if (remaining.none { it.spec.forwardEndpoint() == endpoint }) {
+            portForwards.stopEndpoint(endpoint)
+        }
     }
+
+    /**
+     * Returns how to reach [url] when it points at the remote machine's own
+     * loopback (a dev server's `http://localhost:3000`), or null when the URL
+     * should open as-is. Local shell tabs run on the phone, so their loopback
+     * links already work.
+     */
+    fun forwardableLink(url: String): ForwardableLink? {
+        val tab = activeTab.value ?: return null
+        if (tab.spec.transport == Transport.LocalShell) return null
+        val target = LocalLinkTarget.parse(url) ?: return null
+        return ForwardableLink(target, tab.spec)
+    }
+
+    /**
+     * Starts (or reuses) an SSH forward for [link] and returns the URL the phone
+     * browser should open. Throws with a readable reason when the forward cannot
+     * be set up, e.g. nothing listens on that port on the server.
+     */
+    suspend fun openForward(link: ForwardableLink): String =
+        withContext(Dispatchers.IO) {
+            val spec = link.spec
+            val forward =
+                try {
+                    portForwards.ensure(spec.forwardEndpoint(), link.target) {
+                        connectForwardTransport(spec)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException(forwardFailureMessage(link, e), e)
+                }
+            link.target.urlForLocalPort(forward.localPort)
+        }
+
+    /** Short reasons for a toast; libssh2's raw text is long and technical. */
+    private fun forwardFailureMessage(link: ForwardableLink, error: Exception): String {
+        val raw = error.message.orEmpty()
+        return when {
+            raw.contains("connect failed", ignoreCase = true) ->
+                "Nothing is listening on ${link.target.label} on ${link.hostLabel}"
+            raw.contains("prohibited", ignoreCase = true) ->
+                "${link.hostLabel} does not allow port forwarding"
+            else -> "Could not forward ${link.target.label}: ${raw.ifBlank { "unknown error" }}"
+        }
+    }
+
+    /**
+     * Forwards use their own SSH connection so tunnel traffic never competes
+     * with, or blocks on, the terminal's channel. The host key was confirmed
+     * when the tab connected, so only an exact match is accepted here.
+     */
+    private fun connectForwardTransport(spec: TabSpec): SshForwardTransport {
+        val ssh =
+            NativeSshService(
+                hostKeyPolicy = { host, port, algorithm, bytes ->
+                    hostKeyStore.check(host, port, algorithm, bytes) is HostKeyCheck.Match
+                },
+            )
+        try {
+            ssh.connect(
+                host = spec.host,
+                port = spec.port,
+                username = spec.username,
+                authMethod = spec.authMethod,
+                password = if (spec.authMethod == AuthMethod.Password) spec.password else "",
+                publicKeyOpenSsh = spec.publicKeyOpenSsh,
+                privateKeyPem = spec.privateKeyPem,
+                keyPassphrase = spec.keyPassphrase,
+            )
+        } catch (e: Throwable) {
+            ssh.close()
+            throw e
+        }
+        return SshForwardTransport(ssh)
+    }
+
+    private fun TabSpec.forwardEndpoint(): String = "${transport.name}|$username@$host:$port"
 
     fun reconnectActive() {
         val tab = activeTab.value ?: return
@@ -421,6 +518,7 @@ class TerminalSessionRepository private constructor(application: Application) {
         _tabs.value = emptyList()
         _activeTabId.value = null
         tabs.forEach { it.engine.dispose() }
+        portForwards.stopAll()
     }
 
     private fun activeEngine(): TerminalSessionEngine? = activeTab.value?.engine

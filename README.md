@@ -47,6 +47,19 @@ With a hardware keyboard in the terminal:
 Each press performs the action once; holding the keys does not paste repeatedly.
 `Ctrl+C` and `Ctrl+V` without Shift remain terminal input.
 
+### Session menu
+
+Swipe right from the left edge of the terminal to open the session menu. It
+lists the sessions open on the current host (tap to switch, `x` to close) and
+has **+ new session**, which opens another session on the same host: a separate
+SSH connection, or a new tmux session on hosts that use tmux. Below that are
+shortcuts to files, tmux sessions, all tabs, settings and the host list. Tap
+outside, swipe left or press Back to close it.
+
+With Android gesture navigation the very edge belongs to the system back
+gesture, except in a 200 dp band around the middle of the screen. Elsewhere,
+start the swipe a little in from the edge.
+
 ### Links
 
 Tap an `http://`, `https://` or `www.` URL shown in the terminal to open it.
@@ -55,6 +68,15 @@ the text comes from the remote host. URLs wrapped onto the next row are joined,
 including TUI wraps such as Claude Code's that leave a small right margin and
 indent the continuation row. Japanese or other non-ASCII text directly after a
 URL is not included.
+
+Links to the server's own machine (`localhost`, `127.0.0.1`, `0.0.0.0`,
+`[::1]`), such as a dev server's `http://localhost:3000`, open through an SSH
+tunnel: Chuchu opens a separate SSH connection to that tab's host, listens on
+the same port on the phone (or a free one when it is taken) and opens the
+phone's browser there. If nothing is listening on that port on the server, or
+the server disallows forwarding (`AllowTcpForwarding no`), a message says so.
+The tunnel stays up while a tab for that host is open and stops when the last
+one closes. Local shell tabs open such links directly.
 
 ## Status
 

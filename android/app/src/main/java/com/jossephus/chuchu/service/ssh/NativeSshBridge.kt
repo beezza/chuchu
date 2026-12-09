@@ -73,6 +73,20 @@ class NativeSshBridge {
 
     external fun nativeIpcExchange(handle: Long, request: ByteArray): ByteArray?
 
+    // Local port forwarding over direct-tcpip channels. All calls for one
+    // session must come from a single thread (see LocalPortForward).
+    external fun nativeTunnelOpen(handle: Long, host: String, port: Int): Int
+
+    external fun nativeTunnelRead(handle: Long, id: Int, maxBytes: Int): ByteArray?
+
+    external fun nativeTunnelWrite(handle: Long, id: Int, data: ByteArray): Int
+
+    external fun nativeTunnelSendEof(handle: Long, id: Int): Boolean
+
+    external fun nativeTunnelClose(handle: Long, id: Int)
+
+    external fun nativeTunnelWait(handle: Long, timeoutMs: Int): Int
+
     external fun nativeSftpInit(handle: Long): Boolean
 
     external fun nativeSftpListDirectory(handle: Long, path: String): Array<String>?

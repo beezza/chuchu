@@ -389,6 +389,46 @@ class NativeSshService(
         }
     }
 
+    /** Opens a direct-tcpip channel to [host]:[port] as seen from the server. */
+    fun tunnelOpen(host: String, port: Int): Int {
+        check(handle != 0L) { "Not connected" }
+        val id = bridge.nativeTunnelOpen(handle, host, port)
+        if (id < 0) {
+            throw IllegalStateException(bridge.nativeGetLastError(handle) ?: "Forward open failed")
+        }
+        return id
+    }
+
+    /** Received bytes, empty when nothing is pending, null once the remote side closed. */
+    fun tunnelRead(id: Int, maxBytes: Int): ByteArray? {
+        if (handle == 0L) return null
+        return bridge.nativeTunnelRead(handle, id, maxBytes)
+    }
+
+    /** Bytes the channel accepted now, possibly 0 when its window is full. */
+    fun tunnelWrite(id: Int, data: ByteArray): Int {
+        check(handle != 0L) { "Not connected" }
+        val written = bridge.nativeTunnelWrite(handle, id, data)
+        if (written < 0) {
+            throw IllegalStateException(bridge.nativeGetLastError(handle) ?: "Forward write failed")
+        }
+        return written
+    }
+
+    fun tunnelSendEof(id: Int) {
+        if (handle != 0L) bridge.nativeTunnelSendEof(handle, id)
+    }
+
+    fun tunnelClose(id: Int) {
+        if (handle != 0L) bridge.nativeTunnelClose(handle, id)
+    }
+
+    /** Waits for traffic and sends due keepalives; false when the connection is gone. */
+    fun tunnelWait(timeoutMs: Int): Boolean {
+        if (handle == 0L) return false
+        return bridge.nativeTunnelWait(handle, timeoutMs) >= 0
+    }
+
     override fun close() {
         if (handle == 0L) return
         bridge.nativeClose(handle)
