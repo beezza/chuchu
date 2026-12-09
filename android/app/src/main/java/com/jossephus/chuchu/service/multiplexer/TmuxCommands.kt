@@ -4,6 +4,7 @@ package com.jossephus.chuchu.service.multiplexer
 object TmuxCommands {
     const val STALE = "CHUCHU_STALE_SESSION"
     const val PREVIEW_MAX_CHARS = 32_768
+    private const val PANE_PATH_FORMAT = "#{pane_current_path}"
     private const val IDENTITY_FORMAT = "#{pid}:#{start_time}:#{session_created}:#{session_id}"
     private val sessionId = Regex("\\$[0-9]+")
 
@@ -113,6 +114,18 @@ object TmuxCommands {
             "if [ \"\$status\" -ne 0 ]; then printf '%s' \"\$captured\" >&2; exit \"\$status\"; fi; " +
             "printf '%s' \"\$captured\" | tail -n 80 | head -c 32768"
     }
+
+    /**
+     * Working directory of the session's active pane. Shells inside tmux do not report their
+     * directory to the terminal, so relative paths printed there are resolved with this.
+     */
+    fun currentPath(identity: TmuxSessionIdentity?, name: String): String =
+        if (identity != null) {
+            guarded(identity, "display-message -p -t ${quote(identity.id + ":")} ${quote(PANE_PATH_FORMAT)}")
+        } else {
+            // "=" makes tmux match the name exactly rather than as a prefix.
+            "tmux display-message -p -t ${quote("=$name:")} ${quote(PANE_PATH_FORMAT)}"
+        }
 
     fun validateName(name: String) {
         require(name.isNotBlank()) { "Session name is required" }

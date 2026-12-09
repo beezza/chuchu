@@ -34,6 +34,8 @@ import com.jossephus.chuchu.ui.screens.Files.FileEntryType
 import com.jossephus.chuchu.ui.screens.Files.FileSort
 import com.jossephus.chuchu.ui.screens.Files.UploadProgress
 import com.jossephus.chuchu.ui.terminal.GhosttyKeyAction
+import com.jossephus.chuchu.ui.terminal.resolveRemotePath
+import com.jossephus.chuchu.ui.terminal.pathFallbacks
 import com.jossephus.chuchu.ui.terminal.HardwareKeyEvent
 import com.jossephus.chuchu.ui.terminal.TerminalSpecialKey
 import java.text.SimpleDateFormat
@@ -753,31 +755,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 try {
                     val rows = sessionRepository.sftpListDirectory(tabId, targetPath)
                     if (!isActive) return@launch
-                    val entries =
-                        rows.map { row ->
-                            val parts = row.split('\t')
-                            val name = parts.getOrNull(0).orEmpty()
-                            val kind = parts.getOrNull(1).orEmpty()
-                            val size = parts.getOrNull(2)?.toLongOrNull()
-                            val mtime = parts.getOrNull(3)?.toLongOrNull()
-                            val normalizedBase = targetPath.trimEnd('/').ifEmpty { "/" }
-                            val type =
-                                when (kind) {
-                                    "dir" -> FileEntryType.Directory
-                                    "file" -> FileEntryType.File
-                                    "link" -> FileEntryType.Symlink
-                                    else -> FileEntryType.Other
-                                }
-                            FileBrowserEntry(
-                                name = name,
-                                path =
-                                    if (normalizedBase == "/") "/$name"
-                                    else "$normalizedBase/$name",
-                                type = type,
-                                sizeBytes = if (size == null || size <= 0L) null else size,
-                                modifiedAtText = mtime?.takeIf { it > 0L }?.let { formatMtime(it) },
-                            )
-                        }
+                    val entries = rows.map { row -> parseListingRow(targetPath, row) }
                     val current = _fileBrowserStateByTab.value[tabId] ?: FileBrowserUiState()
                     val sortedEntries =
                         when (current.sort) {
@@ -809,6 +787,109 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             }
         fileBrowserRefreshJobs[tabId] = refreshJob
         refreshJob.invokeOnCompletion { fileBrowserRefreshJobs.remove(tabId, refreshJob) }
+    }
+
+    /** One `name\tkind\tsize\tmtime` row from the native SFTP listing of [base]. */
+    private fun parseListingRow(base: String, row: String): FileBrowserEntry {
+        val parts = row.split('\t')
+        val name = parts.getOrNull(0).orEmpty()
+        val size = parts.getOrNull(2)?.toLongOrNull()
+        val mtime = parts.getOrNull(3)?.toLongOrNull()
+        val normalizedBase = base.trimEnd('/').ifEmpty { "/" }
+        val type =
+            when (parts.getOrNull(1).orEmpty()) {
+                "dir" -> FileEntryType.Directory
+                "file" -> FileEntryType.File
+                "link" -> FileEntryType.Symlink
+                else -> FileEntryType.Other
+            }
+        return FileBrowserEntry(
+            name = name,
+            path = if (normalizedBase == "/") "/$name" else "$normalizedBase/$name",
+            type = type,
+            sizeBytes = if (size == null || size <= 0L) null else size,
+            modifiedAtText = mtime?.takeIf { it > 0L }?.let { formatMtime(it) },
+        )
+    }
+
+    /** Whether paths printed in the active tab can be looked up and opened over SFTP. */
+    fun terminalPathsSupported(): Boolean = activeTab.value?.spec?.transport?.supportsSftp == true
+
+    /**
+     * Finds what a path printed in the terminal refers to on the host. Relative paths resolve
+     * against the shell's directory: tmux's active pane when the tab runs tmux (shells inside
+     * tmux do not report it), otherwise the directory the shell reported, otherwise home.
+     */
+    suspend fun lookUpTerminalPath(printed: String): TerminalPathLookup =
+        withContext(Dispatchers.IO) {
+            val tab = sessionRepository.activeTab.value
+                ?: return@withContext TerminalPathLookup.Failed(app.getString(R.string.terminal_path_no_session))
+            val spellings = listOf(printed) + pathFallbacks(printed)
+            try {
+                val home =
+                    fileHomeByTab[tab.id]
+                        ?: resolveRealpath(tab.id, ".")?.also { fileHomeByTab[tab.id] = it }
+                        ?: "/"
+                val needsCwd = spellings.any { !it.startsWith("/") && !it.startsWith("~") }
+                val cwd = if (needsCwd) terminalCwd(tab, home) else home
+                val tried = spellings.map { resolveRemotePath(it, cwd, home) }.distinct()
+                for (path in tried) {
+                    statRemotePath(tab.id, path)?.let { return@withContext TerminalPathLookup.Found(it) }
+                }
+                TerminalPathLookup.Missing(tried.first())
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                TerminalPathLookup.Failed(err.message ?: err.javaClass.simpleName)
+            }
+        }
+
+    private suspend fun terminalCwd(tab: TabSession, home: String): String {
+        val spec = tab.spec
+        val session = spec.multiplexerSessionName
+        if (spec.multiplexer == MultiplexerType.Tmux && spec.usesRuntimeMultiplexer && session != null) {
+            try {
+                sessionRepository
+                    .withTmuxService(tab.id, spec) { it.currentPath(spec.tmuxSessionIdentity, session) }
+                    ?.let { return it }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                // Fall back to what the shell reported.
+            }
+        }
+        return currentSessionPwd(tab.id) ?: home
+    }
+
+    /** SFTP has no stat call in the bridge, so the parent is listed and the entry picked out. */
+    private suspend fun statRemotePath(tabId: String, path: String, followLink: Boolean = true): FileBrowserEntry? {
+        if (path == "/") return FileBrowserEntry(name = "/", path = "/", type = FileEntryType.Directory)
+        val parent = path.substringBeforeLast('/').ifEmpty { "/" }
+        val name = path.substringAfterLast('/')
+        val rows =
+            try {
+                sessionRepository.sftpListDirectory(tabId, parent)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                return null
+            }
+        val entry = rows.firstOrNull { it.substringBefore('\t') == name }?.let { parseListingRow(parent, it) }
+            ?: return null
+        if (entry.type != FileEntryType.Symlink || !followLink) return entry
+        // Show and open what the link points at, keeping the printed name.
+        val target = resolveRealpath(tabId, path)?.takeIf { it != path } ?: return entry
+        return statRemotePath(tabId, target, followLink = false)?.copy(name = entry.name) ?: entry
+    }
+
+    /** Opens the file browser on [directory], replacing whatever it was showing. */
+    fun showInFiles(directory: String) {
+        val tabId = activeTabId.value ?: return
+        // A pending initial-directory lookup would otherwise move the browser back to the shell's directory.
+        fileBrowserResolverJobs.remove(tabId)?.cancel()
+        _connectionTabByTab.value = _connectionTabByTab.value + (tabId to ConnectionTab.Files)
+        updateFileBrowserState(tabId) { it.copy(currentPath = directory) }
+        refreshFileBrowser(tabId)
     }
 
     suspend fun beginUpload(fileName: String) {

@@ -264,6 +264,8 @@ internal fun TerminalConnectedContent(
                     requestInputFocus = requestInputFocus,
                     customKeyGroups = customKeyGroups,
                     showCustomActionsFab = showCustomActionsFab,
+                    transfers = transfers,
+                    pathActionsEnabled = filesSupported,
                     modifier = Modifier.weight(1f),
                 )
             }

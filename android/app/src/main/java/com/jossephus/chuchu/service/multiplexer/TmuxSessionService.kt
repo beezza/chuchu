@@ -45,6 +45,10 @@ class TmuxSessionService(private val execute: suspend (String) -> MultiplexerCom
         run(TmuxCommands.terminate(identity))
     }
 
+    /** Null when the session is gone or tmux could not report a directory. */
+    suspend fun currentPath(identity: TmuxSessionIdentity?, name: String): String? =
+        run(TmuxCommands.currentPath(identity, name)).trim().takeIf { it.startsWith("/") }
+
     suspend fun preview(identity: TmuxSessionIdentity): String =
         TmuxCommands.sanitizePreview(run(TmuxCommands.preview(identity)))
 

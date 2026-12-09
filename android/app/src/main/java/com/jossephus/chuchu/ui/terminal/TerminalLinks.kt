@@ -20,6 +20,24 @@ data class TerminalLink(
  * out of the joined text so the pieces form one URL.
  */
 fun TerminalSnapshot.linkAt(cellIndex: Int): TerminalLink? {
+    val joined = joinedTextAt(cellIndex) ?: return null
+    val match = findLinkAt(joined.text, joined.offset) ?: return null
+    return TerminalLink(
+        url = normalizeLinkUrl(joined.text.substring(match.first, match.last + 1)),
+        cells = joined.cellOfChar[match.first]..joined.cellOfChar[match.last],
+    )
+}
+
+/** Text of the logical line around a tapped cell, rebuilt across heuristic wraps. */
+internal class JoinedText(
+    val text: String,
+    /** cellOfChar[i] is the viewport cell that produced text[i]. */
+    val cellOfChar: List<Int>,
+    /** Index in [text] of the tapped cell. */
+    val offset: Int,
+)
+
+internal fun TerminalSnapshot.joinedTextAt(cellIndex: Int): JoinedText? {
     if (cols <= 0 || rows <= 0 || cellIndex !in codepoints.indices) return null
     val tappedRow = cellIndex / cols
     var firstRow = tappedRow
@@ -28,8 +46,7 @@ fun TerminalSnapshot.linkAt(cellIndex: Int): TerminalLink? {
     while (lastRow < rows - 1 && rowContinuesOnNext(lastRow)) lastRow++
 
     val text = StringBuilder((lastRow - firstRow + 1) * cols)
-    // cellOfChar[i] is the viewport cell that produced text[i]; wide glyphs
-    // and grapheme clusters map several UTF-16 units back to one cell.
+    // Wide glyphs and grapheme clusters map several UTF-16 units back to one cell.
     val cellOfChar = ArrayList<Int>((lastRow - firstRow + 1) * cols)
     for (row in firstRow..lastRow) {
         val fromCol = if (row == firstRow) 0 else firstContentCol(row) ?: 0
@@ -43,13 +60,8 @@ fun TerminalSnapshot.linkAt(cellIndex: Int): TerminalLink? {
             repeat(glyph.length) { cellOfChar.add(index) }
         }
     }
-
-    val match = findLinkAt(text, cellOfChar.indexOf(cellIndex).takeIf { it >= 0 } ?: return null)
-        ?: return null
-    return TerminalLink(
-        url = normalizeLinkUrl(text.substring(match.first, match.last + 1)),
-        cells = cellOfChar[match.first]..cellOfChar[match.last],
-    )
+    val offset = cellOfChar.indexOf(cellIndex).takeIf { it >= 0 } ?: return null
+    return JoinedText(text.toString(), cellOfChar, offset)
 }
 
 /**

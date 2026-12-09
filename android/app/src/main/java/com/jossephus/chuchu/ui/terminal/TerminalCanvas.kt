@@ -88,6 +88,8 @@ fun TerminalCanvas(
     onPrimaryClick: (x: Float, y: Float) -> Unit = { _, _ -> },
     // Null disables link detection, e.g. for read-only previews.
     onLinkTap: ((TerminalLink) -> Unit)? = null,
+    /** Taps on file paths; null where paths cannot be looked up (local shell, plugins). */
+    onPathTap: ((TerminalPathCandidate) -> Unit)? = null,
     onAppSelectionDrag: (action: Int, x: Float, y: Float) -> Unit = { _, _, _ -> },
     onScroll: (delta: Int, x: Float, y: Float) -> Unit = { _, _, _ -> },
     minFontSizeSp: Float = 1f,
@@ -221,6 +223,7 @@ fun TerminalCanvas(
     val currentOnTap = rememberUpdatedState(onTap)
     val currentOnPrimaryClick = rememberUpdatedState(onPrimaryClick)
     val currentOnLinkTap = rememberUpdatedState(onLinkTap)
+    val currentOnPathTap = rememberUpdatedState(onPathTap)
     val currentOnAppSelectionDrag = rememberUpdatedState(onAppSelectionDrag)
     val currentOnScroll = rememberUpdatedState(onScroll)
     val currentOnFontSizeChange = rememberUpdatedState(onFontSizeChange)
@@ -460,20 +463,25 @@ fun TerminalCanvas(
                                                 }
                                             }
                                         } else {
-                                            val link = currentOnLinkTap.value?.let {
-                                                s.cellAt(
-                                                    tapPos.x,
-                                                    tapPos.y,
-                                                    currentCellWidth.value,
-                                                    currentCellHeight.value,
-                                                )?.let { cell -> s.linkAt(cell) }
-                                            }
+                                            val tappedCell = s.cellAt(
+                                                tapPos.x,
+                                                tapPos.y,
+                                                currentCellWidth.value,
+                                                currentCellHeight.value,
+                                            )
+                                            val link = currentOnLinkTap.value?.let { tappedCell?.let { cell -> s.linkAt(cell) } }
+                                            // URLs win: a path inside a URL is part of the link.
+                                            val path =
+                                                if (link == null) currentOnPathTap.value?.let { tappedCell?.let { cell -> s.pathAt(cell) } }
+                                                else null
                                             if (currentSelectionState.value != null) {
                                                 currentOnSelectionChange.value(null)
                                             } else if (link != null) {
                                                 // A link tap is consumed by the host so the
                                                 // app does not also receive a mouse click.
                                                 currentOnLinkTap.value?.invoke(link)
+                                            } else if (path != null) {
+                                                currentOnPathTap.value?.invoke(path)
                                             } else {
                                                 currentOnPrimaryClick.value(tapPos.x, tapPos.y)
                                                 currentOnTap.value()

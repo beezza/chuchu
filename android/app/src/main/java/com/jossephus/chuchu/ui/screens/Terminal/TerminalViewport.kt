@@ -49,6 +49,7 @@ import com.jossephus.chuchu.ui.terminal.CustomActionModifier
 import com.jossephus.chuchu.ui.terminal.ModifierState
 import com.jossephus.chuchu.ui.terminal.TerminalCanvas
 import com.jossephus.chuchu.ui.terminal.TerminalLink
+import com.jossephus.chuchu.ui.terminal.TerminalPathCandidate
 import com.jossephus.chuchu.ui.terminal.TerminalCustomAction
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
 import com.jossephus.chuchu.ui.terminal.TerminalInputView
@@ -212,6 +213,9 @@ internal fun TerminalViewport(
     requestInputFocus: () -> Unit,
     customKeyGroups: List<TerminalCustomKeyGroup>,
     showCustomActionsFab: Boolean,
+    transfers: TerminalFileTransfers,
+    /** Paths need SFTP to be looked up, so they are only tappable where Files works. */
+    pathActionsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -223,7 +227,11 @@ internal fun TerminalViewport(
 
     var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
     val linkScope = rememberCoroutineScope()
-    LaunchedEffect(sessionState.handle) { pendingLink = null }
+    var pendingPath by remember { mutableStateOf<TerminalPathCandidate?>(null) }
+    LaunchedEffect(sessionState.handle) {
+        pendingLink = null
+        pendingPath = null
+    }
 
     Box(modifier = modifier) {
         TerminalCanvas(
@@ -255,7 +263,11 @@ internal fun TerminalViewport(
             onFontSizeChange = { sizeSp -> ui.terminalFontSizeSp = sizeSp },
             onSelectionChanged = { state -> ui.selectionState = state },
             onLinkTap = { link -> pendingLink = link },
+            onPathTap = if (pathActionsEnabled) { path -> pendingPath = path } else null,
         )
+        pendingPath?.let { path ->
+            TerminalPathDialog(path, vm, transfers, onDismiss = { pendingPath = null })
+        }
         pendingLink?.let { link -> TerminalLinkDialog(link, vm, linkScope, onDismiss = { pendingLink = null }) }
 
         TerminalStatusBadges(

@@ -305,6 +305,17 @@
     <string name="terminal_clipboard_path_label">path</string>
     <string name="terminal_copied_selection">Copied selection</string>
     <string name="terminal_copied_path">Copied path</string>
+    <string name="terminal_path_checking">checking %1$s…</string>
+    <string name="terminal_path_not_found">Not found on this host: %1$s</string>
+    <string name="terminal_path_no_session">No active session</string>
+    <string name="terminal_path_directory">directory</string>
+    <string name="terminal_path_line">line %1$d</string>
+    <string name="terminal_path_open">open</string>
+    <string name="terminal_path_download">save to phone</string>
+    <string name="terminal_path_show_in_files">show in files</string>
+    <string name="terminal_path_copy">copy path</string>
+    <string name="terminal_path_insert">insert into command line</string>
+    <string name="terminal_path_close">close</string>
     <string name="terminal_open_with">Open with</string>
     <string name="terminal_open_failed">Open failed: %1$s</string>
     <string name="terminal_download_failed">Download failed: %1$s</string>

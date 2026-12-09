@@ -62,6 +62,19 @@ class TmuxIntegrationTest {
     }
 
     @Test
+    fun currentPathReportsTheActivePaneDirectoryByIdentityAndName() = runBlocking {
+        val path = File(directory, "work dir 日本語").apply { mkdir() }
+        val session = service.create("paths", path.path, emptyList())
+        val identity = requireNotNull(session.identity)
+        assertEquals(path.canonicalPath, File(requireNotNull(service.currentPath(identity, "paths"))).canonicalPath)
+        assertEquals(path.canonicalPath, File(requireNotNull(service.currentPath(null, "paths"))).canonicalPath)
+        // A prefix must not match another session, and a stale identity reports nothing.
+        assertEquals(null, runCatching { service.currentPath(null, "path") }.getOrNull())
+        service.terminate(identity)
+        assertEquals(null, runCatching { service.currentPath(identity, "paths") }.getOrNull())
+    }
+
+    @Test
     fun realListCreateRenamePreviewAndTerminate() = runBlocking {
         assertTrue(service.list().isEmpty())
         val path = File(directory, "project | 日本語\tline\nnext").apply { mkdir() }

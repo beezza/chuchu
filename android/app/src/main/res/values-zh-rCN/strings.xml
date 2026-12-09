@@ -295,6 +295,17 @@
     <string name="terminal_clipboard_path_label">路径</string>
     <string name="terminal_copied_selection">已复制选中内容</string>
     <string name="terminal_copied_path">已复制路径</string>
+    <string name="terminal_path_checking">正在检查 %1$s…</string>
+    <string name="terminal_path_not_found">此主机上未找到：%1$s</string>
+    <string name="terminal_path_no_session">没有活动的会话</string>
+    <string name="terminal_path_directory">目录</string>
+    <string name="terminal_path_line">第 %1$d 行</string>
+    <string name="terminal_path_open">打开</string>
+    <string name="terminal_path_download">保存到手机</string>
+    <string name="terminal_path_show_in_files">在文件中显示</string>
+    <string name="terminal_path_copy">复制路径</string>
+    <string name="terminal_path_insert">插入到命令行</string>
+    <string name="terminal_path_close">关闭</string>
     <string name="terminal_open_with">打开方式</string>
     <string name="terminal_open_failed">打开失败：%1$s</string>
     <string name="terminal_download_failed">下载失败：%1$s</string>
