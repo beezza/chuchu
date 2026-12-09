@@ -32,6 +32,9 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1029,6 +1032,38 @@ class TerminalSessionRepository private constructor(application: Application) {
         sftpEngineForTab(tabId)?.sftpCloseWrite()
     }
 
+    /**
+     * Streams the remote file at [path] into [output], reporting bytes copied
+     * so far. Chunks are read one call at a time so the terminal keeps working
+     * during long downloads; cancelling the caller stops between chunks.
+     */
+    suspend fun sftpDownload(
+        tabId: String,
+        path: String,
+        output: java.io.OutputStream,
+        onProgress: (Long) -> Unit,
+    ): Long {
+        // Opening waits out a reconnect and retries once after a drop, like other SFTP calls.
+        // A drop mid-stream fails the download; the caller discards the partial file.
+        val engine =
+            withSftpSession(tabId) { engine -> engine.also { it.sftpOpenRead(path) } }
+                ?: throw IllegalStateException("Connection closed")
+        var copied = 0L
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val chunk = engine.sftpReadChunk(DOWNLOAD_CHUNK_BYTES)
+                if (chunk.isEmpty()) break
+                withContext(Dispatchers.IO) { output.write(chunk) }
+                copied += chunk.size
+                onProgress(copied)
+            }
+        } finally {
+            withContext(NonCancellable) { runCatching { engine.sftpCloseRead() } }
+        }
+        return copied
+    }
+
     suspend fun sftpReadFile(tabId: String, path: String, maxBytes: Int): ByteArray =
         withSftpSession(tabId) { it.sftpReadFile(path, maxBytes) } ?: ByteArray(0)
 
@@ -1041,6 +1076,8 @@ class TerminalSessionRepository private constructor(application: Application) {
         // Tabs kept connected on each side of the active one for active-only transports.
         private const val WARM_NEIGHBOURS = 1
         private const val SFTP_DROP_DETECTION_MS = 1_000L
+        /** Matches the native per-call cap; larger chunks are faster over SFTP. */
+        private const val DOWNLOAD_CHUNK_BYTES = 256 * 1024
 
         @Volatile private var instance: TerminalSessionRepository? = null
 

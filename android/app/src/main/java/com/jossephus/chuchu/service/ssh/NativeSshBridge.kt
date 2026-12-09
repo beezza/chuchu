@@ -137,6 +137,13 @@ class NativeSshBridge {
 
     external fun nativeSftpCloseWrite(handle: Long): Boolean
 
+    // Streaming download: read chunks until an empty array (EOF); null = error.
+    external fun nativeSftpOpenRead(handle: Long, path: String): Boolean
+
+    external fun nativeSftpReadChunk(handle: Long, maxBytes: Int): ByteArray?
+
+    external fun nativeSftpCloseRead(handle: Long)
+
     external fun nativeSftpReadFile(handle: Long, path: String, maxBytes: Int): ByteArray?
 
     external fun nativeSftpDeleteFile(handle: Long, path: String): Boolean

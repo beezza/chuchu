@@ -33,6 +33,7 @@ Chuchu is a native Android SSH client powered by libghostty, a terminal-first Co
 - configurable accessory keys and custom terminal actions
 - per-host post-connect actions that autorun a selected custom action after SSH/Mosh connects or reconnects
 - encrypted local import/export backups for SSH keys and server profiles
+- SFTP file browser with upload and one-tap download; downloads stream to the folder you pick, show progress and can be cancelled
 - beautiful and working terminal renderer with fully working resize, scrollback, focus, modifier keys, mouse actions 
 
 ### Clipboard shortcuts

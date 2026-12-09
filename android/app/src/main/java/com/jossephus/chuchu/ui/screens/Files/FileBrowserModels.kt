@@ -32,6 +32,8 @@ data class UploadProgress(
     val totalBytes: Long,
     val fileIndex: Int,
     val totalFiles: Int,
+    /** Remote to phone; the dialog then points down and offers cancel. */
+    val isDownload: Boolean = false,
 ) {
     val percent: Int get() = if (totalBytes > 0) (bytesWritten * 100 / totalBytes).toInt().coerceAtMost(100) else 0
 }
@@ -44,6 +46,7 @@ data class FileBrowserUiState(
     val error: String? = null,
     val resolvedHomePath: String? = null,
     val uploadProgress: UploadProgress? = null,
+    val downloadProgress: UploadProgress? = null,
 )
 
 fun formatFileSize(bytes: Long): String {

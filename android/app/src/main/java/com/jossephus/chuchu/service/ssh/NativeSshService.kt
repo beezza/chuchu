@@ -438,6 +438,33 @@ class NativeSshService(
         }
     }
 
+    fun sftpOpenRead(path: String) {
+        check(handle != 0L) { "Not connected" }
+        if (!bridge.nativeSftpInit(handle)) {
+            throw IllegalStateException(
+                bridge.nativeGetLastError(handle) ?: "Native SFTP init failed"
+            )
+        }
+        if (!bridge.nativeSftpOpenRead(handle, path)) {
+            throw IllegalStateException(
+                bridge.nativeGetLastError(handle) ?: "Native SFTP open failed"
+            )
+        }
+    }
+
+    /** Next bytes of the open download; empty at end of file. */
+    fun sftpReadChunk(maxBytes: Int): ByteArray {
+        check(handle != 0L) { "Not connected" }
+        return bridge.nativeSftpReadChunk(handle, maxBytes)
+            ?: throw IllegalStateException(
+                bridge.nativeGetLastError(handle) ?: "Native SFTP read failed"
+            )
+    }
+
+    fun sftpCloseRead() {
+        if (handle != 0L) bridge.nativeSftpCloseRead(handle)
+    }
+
     fun sftpReadFile(path: String, maxBytes: Int = 4 * 1024 * 1024): ByteArray {
         check(handle != 0L) { "Not connected" }
         if (!bridge.nativeSftpInit(handle)) {

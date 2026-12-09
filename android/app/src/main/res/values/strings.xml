@@ -309,6 +309,9 @@
     <string name="terminal_open_failed">Open failed: %1$s</string>
     <string name="terminal_download_failed">Download failed: %1$s</string>
     <string name="terminal_downloaded">Downloaded %1$s</string>
+    <string name="terminal_download_cancelled">Download cancelled</string>
+    <string name="terminal_transfer_cancel">cancel</string>
+    <string name="terminal_transfer_cancel_description">cancel transfer</string>
     <plurals name="terminal_uploaded_files">
         <item quantity="one">Uploaded %1$d file</item>
         <item quantity="other">Uploaded %1$d files</item>

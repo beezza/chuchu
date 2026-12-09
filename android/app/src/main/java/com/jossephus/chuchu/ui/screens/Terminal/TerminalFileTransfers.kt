@@ -1,6 +1,12 @@
 package com.jossephus.chuchu.ui.screens.Terminal
 
 import android.content.ClipData
+import com.jossephus.chuchu.ui.components.ChuButtonVariant
+import com.jossephus.chuchu.ui.components.ChuButton
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import android.provider.DocumentsContract
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -57,8 +63,9 @@ internal class TerminalFileTransfers(
     private val vm: TerminalViewModel,
     private val scope: CoroutineScope,
 ) {
-    private var pendingDownloadBytes by mutableStateOf<ByteArray?>(null)
-    private var pendingDownloadName by mutableStateOf("download.bin")
+    private var pendingDownload: Pair<String, FileBrowserEntry>? = null
+    // One download or open at a time, so the single progress dialog maps to it.
+    private var downloadJob: Job? = null
     private var pendingDelete by mutableStateOf<FileBrowserEntry?>(null)
     private var importLauncher: (() -> Unit)? = null
     private var downloadLauncher: ((String) -> Unit)? = null
@@ -185,31 +192,28 @@ internal class TerminalFileTransfers(
         }
     }
 
+    /** Opens a remote file with another app; it streams to the cache first, with no size limit. */
     fun openFile(tabId: String, entry: FileBrowserEntry) {
-        scope.launch(Dispatchers.IO) {
+        if (downloadJob?.isActive == true) return
+        downloadJob = scope.launch(Dispatchers.IO) {
+            val safeName = entry.name.ifBlank { "remote_file" }
+            val outFile = File(context.cacheDir, safeName)
             runCatching {
-                    val bytes = vm.readFile(tabId, entry, 32 * 1024 * 1024)
-                    val safeName = entry.name.ifBlank { "remote_file" }
-                    val outFile = File(context.cacheDir, safeName)
-                    outFile.writeBytes(bytes)
+                    outFile.outputStream().use { out -> vm.downloadFile(tabId, entry, out) }
                     val uri =
                         FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
                             outFile,
                         )
-                    val ext =
-                        safeName.substringAfterLast('.', "").lowercase()
+                    val ext = safeName.substringAfterLast('.', "").lowercase()
                     val mime =
-                        MimeTypeMap.getSingleton()
-                            .getMimeTypeFromExtension(ext)
+                        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                             ?: "application/octet-stream"
                     val viewIntent =
                         Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(uri, mime)
-                            addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                     withContext(Dispatchers.Main) {
                         context.startActivity(
@@ -220,83 +224,67 @@ internal class TerminalFileTransfers(
                         )
                     }
                 }
-                .onFailure {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.terminal_open_failed,
-                                    it.message.orEmpty(),
-                                ),
-                                Toast.LENGTH_LONG,
-                            )
-                            .show()
+                .onFailure { error ->
+                    outFile.delete()
+                    if (error !is CancellationException) {
+                        toastAfter(
+                            context.getString(R.string.terminal_open_failed, error.message.orEmpty()),
+                            long = true,
+                        )
                     }
                 }
         }
     }
 
+    /** Picks the destination first, then streams straight into it. */
     fun downloadFile(tabId: String, entry: FileBrowserEntry) {
-        scope.launch(Dispatchers.IO) {
-            runCatching { vm.readFile(tabId, entry, 16 * 1024 * 1024) }
-                .onSuccess { bytes ->
-                    pendingDownloadBytes = bytes
-                    pendingDownloadName = entry.name
-                    withContext(Dispatchers.Main) {
-                        downloadLauncher?.invoke(entry.name)
-                    }
-                }
-                .onFailure {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.terminal_download_failed,
-                                    it.message.orEmpty(),
-                                ),
-                                Toast.LENGTH_LONG,
-                            )
-                            .show()
-                    }
-                }
-        }
+        if (downloadJob?.isActive == true) return
+        pendingDownload = tabId to entry
+        downloadLauncher?.invoke(entry.name)
     }
 
     internal fun onDownloadDestination(uri: Uri?) {
-        val bytes = pendingDownloadBytes
-        if (uri == null || bytes == null) return
-        scope.launch(Dispatchers.IO) {
+        val (tabId, entry) = pendingDownload ?: return
+        pendingDownload = null
+        if (uri == null) return
+        downloadJob = scope.launch(Dispatchers.IO) {
             runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use {
-                        it.write(bytes)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        vm.downloadFile(tabId, entry, out)
                     } ?: error("Cannot open destination")
                 }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.terminal_downloaded,
-                                    pendingDownloadName,
-                                ),
-                                Toast.LENGTH_SHORT,
-                            )
-                            .show()
+                .onSuccess { bytes ->
+                    toastAfter(
+                        context.getString(
+                            R.string.terminal_downloaded,
+                            "${entry.name} (${formatFileSize(bytes)})",
+                        )
+                    )
+                }
+                .onFailure { error ->
+                    // Never leave a partial file that looks complete.
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    if (error is CancellationException) {
+                        toastAfter(context.getString(R.string.terminal_download_cancelled))
+                    } else {
+                        toastAfter(
+                            context.getString(R.string.terminal_download_failed, error.message.orEmpty()),
+                            long = true,
+                        )
                     }
                 }
-                .onFailure {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.terminal_download_failed,
-                                    it.message.orEmpty(),
-                                ),
-                                Toast.LENGTH_LONG,
-                            )
-                            .show()
-                    }
-                }
+        }
+    }
+
+    /** Stops the running download or open; its progress dialog offers this. */
+    fun cancelDownload() {
+        downloadJob?.cancel()
+    }
+
+    // NonCancellable: a cancelled transfer still reports why.
+    private fun toastAfter(message: String, long: Boolean = false) {
+        scope.launch(NonCancellable + Dispatchers.Main) {
+            Toast.makeText(context, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -439,7 +427,7 @@ internal fun TerminalFilesPane(
 }
 
 @Composable
-internal fun UploadProgressDialog(progress: UploadProgress) {
+internal fun UploadProgressDialog(progress: UploadProgress, onCancel: (() -> Unit)? = null) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     val barWidthDp = 240.dp
@@ -467,7 +455,7 @@ internal fun UploadProgressDialog(progress: UploadProgress) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ChuText(
-                "\u2500\u2500\u25B2\u2500\u2500",
+                if (progress.isDownload) "\u2500\u2500\u25BC\u2500\u2500" else "\u2500\u2500\u25B2\u2500\u2500",
                 style = typography.title,
                 color = colors.accent,
             )
@@ -512,6 +500,21 @@ internal fun UploadProgressDialog(progress: UploadProgress) {
                 style = typography.labelSmall,
                 color = colors.textMuted,
             )
+
+            if (onCancel != null) {
+                ChuButton(
+                    onClick = onCancel,
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = true,
+                    contentDescription = stringResource(R.string.terminal_transfer_cancel_description),
+                ) {
+                    ChuText(
+                        stringResource(R.string.terminal_transfer_cancel),
+                        style = typography.label,
+                        color = colors.textMuted,
+                    )
+                }
+            }
         }
     }
 }

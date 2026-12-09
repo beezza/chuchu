@@ -299,6 +299,9 @@
     <string name="terminal_open_failed">打开失败：%1$s</string>
     <string name="terminal_download_failed">下载失败：%1$s</string>
     <string name="terminal_downloaded">已下载 %1$s</string>
+    <string name="terminal_download_cancelled">已取消下载</string>
+    <string name="terminal_transfer_cancel">取消</string>
+    <string name="terminal_transfer_cancel_description">取消传输</string>
     <plurals name="terminal_uploaded_files">
         <item quantity="other">已上传 %1$d 个文件</item>
     </plurals>

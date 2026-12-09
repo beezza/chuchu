@@ -37,6 +37,8 @@ const NativeSshSession = struct {
     channel: ?*c.LIBSSH2_CHANNEL = null,
     sftp: ?*c.LIBSSH2_SFTP = null,
     upload_handle: ?*c.LIBSSH2_SFTP_HANDLE = null,
+    /// Remote file being streamed to the phone by nativeSftpReadChunk.
+    download_handle: ?*c.LIBSSH2_SFTP_HANDLE = null,
     username: ?[]u8 = null,
     hostkey_ptr: ?[*]const u8 = null,
     hostkey_len: usize = 0,
@@ -219,6 +221,10 @@ fn destroyNativeSshSession(session: *NativeSshSession) void {
         _ = closeSftpHandle(session, uh, "destroy upload handle");
         session.upload_handle = null;
     }
+    if (session.download_handle) |dh| {
+        _ = closeSftpHandle(session, dh, "destroy download handle");
+        session.download_handle = null;
+    }
     if (session.sftp) |sftp| {
         _ = shutdownSftp(session, sftp, "destroy session");
         session.sftp = null;
@@ -400,8 +406,8 @@ const SftpWait = struct {
 
 fn resetSftpAfterFailure(session: *NativeSshSession, reason: []const u8) void {
     if (session.sftp == null) return;
-    if (session.upload_handle != null) {
-        logError("Skipping SFTP reset after {s}: upload active", .{reason});
+    if (session.upload_handle != null or session.download_handle != null) {
+        logError("Skipping SFTP reset after {s}: transfer active", .{reason});
         return;
     }
     logError("Resetting SFTP subsystem after {s}", .{reason});
@@ -1405,6 +1411,10 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeClose(env:
         _ = closeSftpHandle(session, upload_handle, "native close upload handle");
         session.upload_handle = null;
     }
+    if (session.download_handle) |download_handle| {
+        _ = closeSftpHandle(session, download_handle, "native close download handle");
+        session.download_handle = null;
+    }
     if (session.sftp) |sftp| {
         _ = shutdownSftp(session, sftp, "native close");
         session.sftp = null;
@@ -1848,6 +1858,92 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpCloseW
     const sftp_handle = session.upload_handle orelse return c.JNI_FALSE;
     session.upload_handle = null;
     return if (closeSftpHandle(session, sftp_handle, "SFTP close")) c.JNI_TRUE else c.JNI_FALSE;
+}
+
+// --- Streaming download -----------------------------------------------------
+//
+// nativeSftpReadFile returns a whole file in one array and stops at max_bytes,
+// which silently cut large files short. Downloads instead stream: open, read
+// chunks until an empty array (EOF), close. Kotlin calls these one at a time
+// on the session's dispatcher, so terminal I/O keeps flowing between chunks.
+
+/// Upper bound for one chunk. libssh2 pipelines SFTP read requests across a
+/// large buffer, so bigger chunks are faster; 256 KiB keeps JNI arrays small.
+const sftp_download_max_chunk = 256 * 1024;
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpOpenRead(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, path: c.jstring) callconv(.c) c.jboolean {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const sftp = ensureSftp(session) orelse return c.JNI_FALSE;
+    const path_bytes = jniDupString(env, path) orelse return c.JNI_FALSE;
+    defer allocator.free(path_bytes);
+    const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
+    defer allocator.free(path_z);
+
+    if (session.download_handle) |stale| {
+        _ = closeSftpHandle(session, stale, "stale download handle");
+        session.download_handle = null;
+    }
+    const file = sftpOpenFile(session, sftp, path_z, c.LIBSSH2_FXF_READ, 0) orelse return c.JNI_FALSE;
+    session.download_handle = file;
+    return c.JNI_TRUE;
+}
+
+/// Returns the next bytes of the open download, an empty array at end of
+/// file, or null on failure (reason in nativeGetLastError). Waits for data
+/// rather than returning empty early, so empty always means EOF.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadChunk(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, max_bytes: c.jint) callconv(.c) c.jbyteArray {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return null;
+    const file = session.download_handle orelse {
+        setError(session, "No download open", .{});
+        return null;
+    };
+    const want: usize = @intCast(std.math.clamp(max_bytes, 1, sftp_download_max_chunk));
+    const buf = allocator.alloc(u8, want) catch {
+        setError(session, "Download buffer alloc failed", .{});
+        return null;
+    };
+    defer allocator.free(buf);
+
+    var filled: usize = 0;
+    var idle_since_ms = jni_io.nowMs(session.io);
+    while (filled < want) {
+        const rc = c.libssh2_sftp_read(file, buf[filled..].ptr, want - filled);
+        if (rc > 0) {
+            filled += @intCast(rc);
+            idle_since_ms = jni_io.nowMs(session.io);
+            continue;
+        }
+        if (rc == 0) break; // end of file
+        if (rc != c.LIBSSH2_ERROR_EAGAIN) {
+            if (session.sftp) |sftp| setSftpError(session, sftp, "SFTP read failed", @intCast(rc)) else setLibssh2Error(session, "SFTP read failed", @intCast(rc));
+            return null;
+        }
+        // Hand back what arrived instead of waiting to fill the buffer.
+        if (filled > 0) break;
+        switch (awaitSftpProgress(session, &idle_since_ms)) {
+            .retry => continue,
+            .stalled => {
+                setError(session, "SFTP read stalled (no data for {d}ms)", .{sftp_idle_limit_ms});
+                return null;
+            },
+            .no_socket => {
+                setError(session, "SSH session closed during download", .{});
+                return null;
+            },
+        }
+    }
+    return jniNewByteArrayOrNull(env, buf[0..filled]);
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpCloseRead(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) void {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return;
+    const file = session.download_handle orelse return;
+    session.download_handle = null;
+    _ = closeSftpHandle(session, file, "close download handle");
 }
 
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadFile(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, path: c.jstring, max_bytes: c.jint) callconv(.c) c.jbyteArray {

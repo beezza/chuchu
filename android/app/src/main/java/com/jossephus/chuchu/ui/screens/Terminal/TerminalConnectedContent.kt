@@ -104,6 +104,9 @@ internal fun TerminalConnectedContent(
         return false
     }
 
+    // Outside the Box so the download progress dialog below can cancel through it.
+    val transfers = rememberTerminalFileTransfers(vm)
+
     Box(modifier = modifier.fillMaxSize()) {
         // Keyed on the handle too: a newly opened session has its own
         // terminal that has not received the theme colours yet.
@@ -203,7 +206,6 @@ internal fun TerminalConnectedContent(
             ui.clearSelection()
         }
 
-        val transfers = rememberTerminalFileTransfers(vm)
 
         LaunchedEffect(Unit) {
             requestInputFocus()
@@ -297,6 +299,9 @@ internal fun TerminalConnectedContent(
 
     fileBrowserState.uploadProgress?.let { progress ->
         UploadProgressDialog(progress = progress)
+    }
+    fileBrowserState.downloadProgress?.let { progress ->
+        UploadProgressDialog(progress = progress, onCancel = transfers::cancelDownload)
     }
     if (ui.showTabSheet) {
         TerminalCommandPaletteSheet(
