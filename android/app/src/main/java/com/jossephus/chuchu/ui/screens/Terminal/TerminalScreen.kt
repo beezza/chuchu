@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,8 @@ import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
 import com.jossephus.chuchu.ui.theme.resolveActiveThemeName
 import com.jossephus.chuchu.ui.security.requireUserVerification
 import com.jossephus.chuchu.ui.security.VerificationResult
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -856,6 +859,15 @@ fun TerminalScreen(
 
     // Drawn last so it covers the tab manager and tmux overlays too.
     val drawerTab = activeTab
+    val drawerServerSessions by vm.drawerServerSessions.collectAsStateWithLifecycle()
+    // Re-read the server's sessions each time the drawer starts opening. isVisible is read
+    // in a snapshotFlow rather than as a key: it changes every frame while the drawer moves.
+    LaunchedEffect(sessionDrawer, activeTabId) {
+        snapshotFlow { sessionDrawer.isVisible }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { vm.refreshDrawerServerSessions() }
+    }
     if (drawerTab != null) {
         val drawerSessions =
             remember(tabs, drawerTab.spec.sessionKey) {
@@ -877,6 +889,11 @@ fun TerminalScreen(
             },
             onCloseSession = vm::closeTab,
             onNewSession = openAnotherSessionForCurrentHost,
+            serverSessions = drawerServerSessions.takeIf { drawerTab.spec.usesRuntimeMultiplexer },
+            onOpenServerSession = { session ->
+                vm.openServerSession(session, onOpened = sessionDrawer::close)
+            },
+            onRefreshServerSessions = vm::refreshDrawerServerSessions,
             actions =
                 buildList {
                     if (filesSupported) {

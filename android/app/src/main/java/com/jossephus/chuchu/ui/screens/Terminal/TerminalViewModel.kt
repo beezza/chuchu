@@ -22,6 +22,7 @@ import com.jossephus.chuchu.service.terminal.ForwardableLink
 import com.jossephus.chuchu.service.terminal.HostKeyPrompt
 import com.jossephus.chuchu.service.terminal.SessionState
 import com.jossephus.chuchu.service.terminal.TabSession
+import com.jossephus.chuchu.service.multiplexer.TmuxSessionIdentity
 import com.jossephus.chuchu.service.terminal.TabSpec
 import com.jossephus.chuchu.service.terminal.sameEndpoint
 import com.jossephus.chuchu.service.terminal.TerminalMouseAction
@@ -78,6 +79,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     private val _multiplexerState = MutableStateFlow(MultiplexerUiState())
     val multiplexerState: StateFlow<MultiplexerUiState> = _multiplexerState.asStateFlow()
+    private val _drawerServerSessions = MutableStateFlow(DrawerServerSessionsState())
+    val drawerServerSessions: StateFlow<DrawerServerSessionsState> = _drawerServerSessions.asStateFlow()
+    private var drawerServerSessionsJob: Job? = null
     private var pendingMultiplexerAction: PendingMultiplexerAction? = null
     private var multiplexerActionGeneration = 0L
     private var multiplexerSessionListGeneration = 0L
@@ -596,6 +600,105 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         } else sessionRepository.switchActiveMultiplexerSession(name)
     }
 
+    /**
+     * Lists the multiplexer sessions on the active tab's host for the session drawer. Kept
+     * apart from [multiplexerState], which the tab manager's attach panel owns, so opening
+     * the drawer never clears or redirects that panel.
+     */
+    fun refreshDrawerServerSessions() {
+        val tab = sessionRepository.activeTab.value
+        if (tab == null || !tab.spec.usesRuntimeMultiplexer) {
+            drawerServerSessionsJob?.cancel()
+            _drawerServerSessions.value = DrawerServerSessionsState()
+            return
+        }
+        val tabId = tab.id
+        val spec = tab.spec.copy(multiplexer = tab.spec.multiplexer ?: MultiplexerType.Default)
+        val previous = _drawerServerSessions.value
+        _drawerServerSessions.value =
+            DrawerServerSessionsState(
+                tabId = tabId,
+                // Keep the last list for this tab visible while refreshing to avoid a flicker.
+                sessions = if (previous.tabId == tabId) previous.sessions else emptyList(),
+                loading = true,
+            )
+        drawerServerSessionsJob?.cancel()
+        drawerServerSessionsJob =
+            viewModelScope.launch {
+                val result = runCatching { listServerSessions(tabId, spec) }
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                if (_drawerServerSessions.value.tabId != tabId) return@launch
+                _drawerServerSessions.value =
+                    result.fold(
+                        onSuccess = { DrawerServerSessionsState(tabId = tabId, sessions = it) },
+                        onFailure = {
+                            DrawerServerSessionsState(
+                                tabId = tabId,
+                                error = it.message ?: app.getString(R.string.terminal_error_list_sessions),
+                            )
+                        },
+                    )
+            }
+    }
+
+    private suspend fun listServerSessions(tabId: String, spec: TabSpec): List<DrawerServerSession> =
+        if (spec.multiplexer == MultiplexerType.Tmux) {
+            // tmux reports identities, window counts and directories; the generic list has names only.
+            sessionRepository.withTmuxService(tabId, spec) { it.list() }.map { session ->
+                DrawerServerSession(
+                    name = session.name,
+                    attached = session.clientCount > 0,
+                    windowCount = session.windowCount,
+                    workingDirectory = session.workingDirectory,
+                    tmuxIdentity = session.identity,
+                )
+            }
+        } else {
+            withContext(Dispatchers.IO) { sessionRepository.listMultiplexerSessions(spec) }.map {
+                DrawerServerSession(name = it.name, attached = it.attached)
+            }
+        }
+
+    /**
+     * Opens an existing multiplexer session from the drawer in a new tab on the same host,
+     * leaving the current tab attached where it is. tmux sessions are re-verified by identity
+     * first so a session renamed or replaced since the list was read is not attached by name.
+     */
+    fun openServerSession(session: DrawerServerSession, onOpened: () -> Unit = {}) {
+        val source = sessionRepository.activeTab.value ?: return
+        val state = _drawerServerSessions.value
+        if (state.tabId != source.id || state.opening != null) return
+        _drawerServerSessions.value = state.copy(opening = session.name, error = null)
+        val spec =
+            source.spec.copy(
+                multiplexer = source.spec.multiplexer ?: MultiplexerType.Default,
+                multiplexerSessionName = session.name,
+                tmuxSessionIdentity = session.tmuxIdentity,
+                multiplexerCreateIfMissing = false,
+            )
+        viewModelScope.launch {
+            try {
+                val identity = session.tmuxIdentity
+                if (spec.multiplexer == MultiplexerType.Tmux) {
+                    checkNotNull(identity) { "tmux session \"${session.name}\" has no identity; refresh the list" }
+                    sessionRepository.withTmuxService(source.id, source.spec) { it.verify(identity) }
+                }
+                openTab(spec)
+                selectConnectionTab(ConnectionTab.Terminal)
+                _drawerServerSessions.value = _drawerServerSessions.value.copy(opening = null)
+                onOpened()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                _drawerServerSessions.value =
+                    _drawerServerSessions.value.copy(
+                        opening = null,
+                        error = err.message ?: app.getString(R.string.terminal_error_list_sessions),
+                    )
+            }
+        }
+    }
+
     fun retryPendingMultiplexerOpen() {
         val action = pendingMultiplexerAction ?: return
         beginMultiplexerAction(action)
@@ -1100,6 +1203,26 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             }
     }
 }
+
+/** A multiplexer session on the host, as listed in the session drawer. */
+data class DrawerServerSession(
+    val name: String,
+    /** Some client (this phone or another machine) is attached. */
+    val attached: Boolean,
+    val windowCount: Int? = null,
+    val workingDirectory: String? = null,
+    val tmuxIdentity: TmuxSessionIdentity? = null,
+)
+
+data class DrawerServerSessionsState(
+    /** Tab whose host the list was read from; null when the active tab has no multiplexer. */
+    val tabId: String? = null,
+    val sessions: List<DrawerServerSession> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    /** Name being opened, so repeated taps do not open several tabs. */
+    val opening: String? = null,
+)
 
 data class MultiplexerUiState(
     val preflightError: String? = null,

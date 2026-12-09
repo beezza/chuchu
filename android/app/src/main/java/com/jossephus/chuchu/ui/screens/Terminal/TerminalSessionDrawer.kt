@@ -185,6 +185,10 @@ internal fun TerminalSessionDrawer(
     onSelectSession: (String) -> Unit,
     onCloseSession: (String) -> Unit,
     onNewSession: () -> Unit,
+    /** Sessions on the server for hosts that run tmux/zmx; null hides the section. */
+    serverSessions: DrawerServerSessionsState?,
+    onOpenServerSession: (DrawerServerSession) -> Unit,
+    onRefreshServerSessions: () -> Unit,
     actions: List<SessionDrawerAction>,
 ) {
     if (!state.isVisible) return
@@ -292,6 +296,14 @@ internal fun TerminalSessionDrawer(
             ) {
                 ChuText("+ new session", style = typography.label, color = colors.accent)
             }
+            if (serverSessions != null) {
+                ServerSessionsSection(
+                    state = serverSessions,
+                    openNames = remember(sessions) { sessions.mapNotNull { it.spec.multiplexerSessionName }.toSet() },
+                    onOpen = onOpenServerSession,
+                    onRefresh = onRefreshServerSessions,
+                )
+            }
             if (actions.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 DrawerSectionHeader("GO TO")
@@ -315,6 +327,106 @@ internal fun TerminalSessionDrawer(
 }
 
 private const val SCRIM_ALPHA = 0.45f
+
+/**
+ * Sessions that exist on the server but are not open in a tab here, e.g. ones
+ * started from a PC or closed on the phone earlier. Tapping one opens it in a
+ * new tab; sessions already open are listed under SESSIONS instead.
+ */
+@Composable
+private fun ServerSessionsSection(
+    state: DrawerServerSessionsState,
+    openNames: Set<String>,
+    onOpen: (DrawerServerSession) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    val others = remember(state.sessions, openNames) { state.sessions.filter { it.name !in openNames } }
+    Spacer(Modifier.height(4.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { DrawerSectionHeader("ON SERVER") }
+        ChuText(
+            if (state.loading) "…" else "↻",
+            style = typography.label,
+            color = colors.accent,
+            modifier =
+                Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clickable(enabled = !state.loading, onClick = onRefresh)
+                    .semantics { contentDescription = "refresh sessions on server" }
+                    .padding(start = 16.dp, top = 12.dp),
+        )
+    }
+    others.forEach { session ->
+        ServerSessionRow(
+            session = session,
+            opening = state.opening == session.name,
+            enabled = state.opening == null,
+            onOpen = { onOpen(session) },
+        )
+    }
+    val note =
+        when {
+            state.error != null -> state.error
+            state.loading && state.sessions.isEmpty() -> "loading…"
+            !state.loading && others.isEmpty() -> "no other sessions"
+            else -> null
+        }
+    if (note != null) {
+        ChuText(
+            note,
+            style = typography.labelSmall,
+            color = if (state.error != null) colors.error else colors.textMuted,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ServerSessionRow(
+    session: DrawerServerSession,
+    opening: Boolean,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    val detail = if (opening) "opening…" else serverSessionDetail(session)
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .border(1.dp, colors.border)
+                .clickable(enabled = enabled, onClick = onOpen)
+                .semantics { contentDescription = "open session ${session.name} in a new tab" }
+                .padding(start = 10.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("○ ", style = typography.label, color = colors.textMuted)
+        Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+            ChuText(session.name, style = typography.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotEmpty()) {
+                ChuText(
+                    detail,
+                    style = typography.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** "2 windows · attached · /home/u/proj": attached means another client is using it. */
+internal fun serverSessionDetail(session: DrawerServerSession): String =
+    listOfNotNull(
+            session.windowCount?.let { if (it == 1) "1 window" else "$it windows" },
+            "attached".takeIf { session.attached },
+            session.workingDirectory?.takeIf { it.isNotBlank() },
+        )
+        .joinToString(" · ")
 
 /**
  * tmux session names, else the tab's name. Local shell tabs all share one name,
