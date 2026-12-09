@@ -477,6 +477,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                 plugins.multiplexers,
                 plugins.transports,
                 tailnet.network,
+                ensureRemoteTerminfo = { settingsRepository.installTerminfoOnServers.value },
                 onHostKeyVerificationRequired = { prompt, keyBytes ->
                     verification = PreflightHostKeyVerification(prompt, keyBytes)
                 },
@@ -531,6 +532,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                 plugins.transports,
                 tailnet.network,
                 hasAttachedClient = { attachedClients > 0 },
+                ensureRemoteTerminfo = { settingsRepository.installTerminfoOnServers.value },
             )
         val tab = TabSession(id, spec, engine)
         _tabs.value = _tabs.value + tab
