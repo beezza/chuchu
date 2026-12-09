@@ -24,7 +24,10 @@ jobs:
         with:
           ref: ${{ inputs.release_tag || github.ref }}
       - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # No magic-nix-cache here: Actions caches are scoped to the triggering
+      # ref, and every release runs on a fresh tag, so a later release can
+      # never restore what this run saves. Its post-run upload cost 1.5-4 min
+      # per release for no benefit.
 
       - name: nix shell
         run: nix develop -L --verbose

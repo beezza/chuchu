@@ -105,7 +105,9 @@ internal fun TerminalConnectedContent(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        LaunchedEffect(ghosttyTheme, colors, isDarkTheme) {
+        // Keyed on the handle too: a newly opened session has its own
+        // terminal that has not received the theme colours yet.
+        LaunchedEffect(ghosttyTheme, colors, isDarkTheme, sessionState.handle) {
             vm.onColorSchemeChanged(isDarkTheme)
             vm.onDefaultColorsChanged(
                 fg =

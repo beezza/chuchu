@@ -18,6 +18,7 @@ import com.jossephus.chuchu.plugin.api.RemoteMultiplexerSession
 import com.jossephus.chuchu.service.multiplexer.TmuxSessionInfo
 import com.jossephus.chuchu.service.ssh.SshJumpHost
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
+import com.jossephus.chuchu.service.terminal.ForwardableLink
 import com.jossephus.chuchu.service.terminal.HostKeyPrompt
 import com.jossephus.chuchu.service.terminal.SessionState
 import com.jossephus.chuchu.service.terminal.TabSession
@@ -623,6 +624,12 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         fileBrowserRefreshJobs.remove(id)?.cancel()
         sessionRepository.closeTab(id)
     }
+
+    /** Non-null when [url] is the active server's localhost and needs an SSH forward. */
+    fun forwardableLink(url: String): ForwardableLink? = sessionRepository.forwardableLink(url)
+
+    /** Starts or reuses the forward and returns the URL for the phone browser. */
+    suspend fun openForward(link: ForwardableLink): String = sessionRepository.openForward(link)
 
     fun reconnect() {
         refreshTailscaleStatus()

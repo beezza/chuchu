@@ -25,6 +25,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -218,6 +219,7 @@ internal fun TerminalViewport(
     val snapshot = liveState.snapshot ?: return
 
     var pendingLink by remember { mutableStateOf<TerminalLink?>(null) }
+    val linkScope = rememberCoroutineScope()
     LaunchedEffect(sessionState.handle) { pendingLink = null }
 
     Box(modifier = modifier) {
@@ -251,7 +253,7 @@ internal fun TerminalViewport(
             onSelectionChanged = { state -> ui.selectionState = state },
             onLinkTap = { link -> pendingLink = link },
         )
-        pendingLink?.let { link -> TerminalLinkDialog(link, onDismiss = { pendingLink = null }) }
+        pendingLink?.let { link -> TerminalLinkDialog(link, vm, linkScope, onDismiss = { pendingLink = null }) }
 
         TerminalStatusBadges(
             // A released tab reattaching keeps its last screen; say it is catching up.

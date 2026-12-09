@@ -47,6 +47,11 @@ const NativeSshSession = struct {
     jump: ?*NativeSshSession = null,
     relay: ?*JumpRelay = null,
     forwarder: ?*PortForwarder = null,
+    /// direct-tcpip channels used for local port forwarding. A browser opens
+    /// several TCP connections in parallel, so one forwarding session carries
+    /// many channels; Kotlin addresses them by slot index. Freed slots are
+    /// null and get reused.
+    tunnels: std.ArrayList(?*c.LIBSSH2_CHANNEL) = .empty,
 };
 
 fn sessionFromHandle(handle: c.jlong) ?*NativeSshSession {
@@ -222,6 +227,7 @@ fn destroyNativeSshSession(session: *NativeSshSession) void {
         _ = c.libssh2_channel_close(channel);
         _ = c.libssh2_channel_free(channel);
     }
+    closeAllTunnels(session);
     if (session.session) |ssh_session| {
         _ = c.libssh2_session_disconnect_ex(ssh_session, c.SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
         _ = c.libssh2_session_free(ssh_session);
@@ -231,6 +237,7 @@ fn destroyNativeSshSession(session: *NativeSshSession) void {
     if (session.username) |username| allocator.free(username);
     clearHostKeyCopy(session);
     session.last_error.deinit(allocator);
+    session.tunnels.deinit(allocator);
     allocator.destroy(session);
 }
 
@@ -1407,6 +1414,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeClose(env:
         _ = c.libssh2_channel_free(channel);
         session.channel = null;
     }
+    closeAllTunnels(session);
     if (session.session) |ssh_session| {
         _ = c.libssh2_session_disconnect_ex(ssh_session, c.SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
         _ = c.libssh2_session_free(ssh_session);
@@ -1415,6 +1423,211 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeClose(env:
     closeSocket(session.socket_fd);
     session.socket_fd = -1;
     releaseJump(session);
+}
+
+// --- Local port forwarding (direct-tcpip) -----------------------------------
+//
+// A forwarding session is a separate SSH connection whose channels are all
+// driven by one Kotlin pump thread, so libssh2 is never entered concurrently.
+// Every call here is non-blocking except channel open, which must finish its
+// handshake before Kotlin can hand the channel a socket.
+
+/// Bounded retries for close/free: a dead peer must not hang the pump thread.
+/// 20 x 120 ms caps teardown of one channel at about 2.4 s.
+const tunnel_teardown_attempts = 20;
+/// Interval for SSH keepalives while forwarding. Idle tunnels sit behind
+/// mobile NATs that drop silent TCP flows within a few minutes.
+const tunnel_keepalive_interval_s = 30;
+/// One read never returns more than this, keeping JNI arrays small.
+const tunnel_max_read = 64 * 1024;
+
+fn tunnelFromId(session: *NativeSshSession, id: c.jint) ?*c.LIBSSH2_CHANNEL {
+    if (id < 0) return null;
+    const index: usize = @intCast(id);
+    if (index >= session.tunnels.items.len) return null;
+    return session.tunnels.items[index];
+}
+
+fn freeTunnelChannel(session: *NativeSshSession, channel: *c.LIBSSH2_CHANNEL) void {
+    var attempts: u32 = 0;
+    while (c.libssh2_channel_close(channel) == c.LIBSSH2_ERROR_EAGAIN and attempts < tunnel_teardown_attempts) : (attempts += 1) {
+        if (!waitSocket(session, io_wait_timeout_ms)) break;
+    }
+    attempts = 0;
+    while (c.libssh2_channel_free(channel) == c.LIBSSH2_ERROR_EAGAIN and attempts < tunnel_teardown_attempts) : (attempts += 1) {
+        if (!waitSocket(session, io_wait_timeout_ms)) break;
+    }
+    // A channel still EAGAIN here stays on libssh2's session list and is
+    // released by libssh2_session_free, so giving up only defers the free.
+}
+
+fn closeAllTunnels(session: *NativeSshSession) void {
+    for (session.tunnels.items) |*slot| {
+        if (slot.*) |channel| {
+            _ = c.libssh2_channel_close(channel);
+            _ = c.libssh2_channel_free(channel);
+            slot.* = null;
+        }
+    }
+    session.tunnels.clearRetainingCapacity();
+}
+
+fn storeTunnel(session: *NativeSshSession, channel: *c.LIBSSH2_CHANNEL) ?c.jint {
+    for (session.tunnels.items, 0..) |slot, index| {
+        if (slot == null) {
+            session.tunnels.items[index] = channel;
+            return @intCast(index);
+        }
+    }
+    session.tunnels.append(allocator, channel) catch return null;
+    return @intCast(session.tunnels.items.len - 1);
+}
+
+/// Opens a direct-tcpip channel to host:port as seen from the SSH server.
+/// Returns the tunnel id, or -1 with the reason in nativeGetLastError (for
+/// example "Connect failed" when nothing listens on that port).
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelOpen(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, host: c.jstring, port: c.jint) callconv(.c) c.jint {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return -1;
+    const ssh_session = session.session orelse {
+        setError(session, "Not connected", .{});
+        return -1;
+    };
+    if (port <= 0 or port > 65535) {
+        setError(session, "Invalid forward port {}", .{port});
+        return -1;
+    }
+    const host_slice = jniDupString(env, host) orelse {
+        setError(session, "Missing forward host", .{});
+        return -1;
+    };
+    defer allocator.free(host_slice);
+    const host_z = dupSentinel(host_slice) orelse {
+        setError(session, "Forward host alloc failed", .{});
+        return -1;
+    };
+    defer allocator.free(host_z);
+
+    // libssh2's non-blocking mode still calls recv() on the fd; a blocking
+    // socket would park the single pump thread whenever one channel is idle.
+    setSocketNonBlocking(session.socket_fd);
+    c.libssh2_keepalive_config(ssh_session, 1, tunnel_keepalive_interval_s);
+    var channel: ?*c.LIBSSH2_CHANNEL = null;
+    while (channel == null) {
+        channel = c.libssh2_channel_direct_tcpip_ex(ssh_session, host_z.ptr, port, "127.0.0.1", 0);
+        if (channel != null) break;
+        const rc = c.libssh2_session_last_errno(ssh_session);
+        if (rc != c.LIBSSH2_ERROR_EAGAIN) {
+            setLibssh2Error(session, "Forward open failed", rc);
+            return -1;
+        }
+        if (!waitSocket(session, setup_wait_timeout_ms)) {
+            setError(session, "Forward open timed out", .{});
+            return -1;
+        }
+    }
+    c.libssh2_channel_set_blocking(channel.?, 0);
+    return storeTunnel(session, channel.?) orelse {
+        freeTunnelChannel(session, channel.?);
+        setError(session, "Forward slot alloc failed", .{});
+        return -1;
+    };
+}
+
+/// Returns received bytes, an empty array when nothing is pending, or null
+/// once the remote side has closed (EOF with no buffered data) or failed.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelRead(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, id: c.jint, max_bytes: c.jint) callconv(.c) c.jbyteArray {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return null;
+    const channel = tunnelFromId(session, id) orelse return null;
+    var buf: [tunnel_max_read]u8 = undefined;
+    const want: usize = @intCast(std.math.clamp(max_bytes, 1, tunnel_max_read));
+    const rc = c.libssh2_channel_read_ex(channel, 0, @ptrCast(&buf), want);
+    if (rc > 0) return jniNewByteArrayOrNull(env, buf[0..@intCast(rc)]);
+    if (rc == 0 or rc == c.LIBSSH2_ERROR_EAGAIN) {
+        if (c.libssh2_channel_eof(channel) == 1) return null;
+        return jniNewByteArrayOrNull(env, &.{});
+    }
+    setLibssh2Error(session, "Forward read failed", @intCast(rc));
+    return null;
+}
+
+/// Writes what the channel window accepts now. Returns bytes written (0 when
+/// the window is full or the socket would block) or -1 on failure.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelWrite(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, id: c.jint, data: c.jbyteArray) callconv(.c) c.jint {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return -1;
+    const channel = tunnelFromId(session, id) orelse {
+        setError(session, "Unknown forward channel {}", .{id});
+        return -1;
+    };
+    const bytes = readJByteArray(env, data) orelse return -1;
+    defer if (bytes.len > 0) allocator.free(bytes);
+    if (bytes.len == 0) return 0;
+    const rc = c.libssh2_channel_write_ex(channel, 0, @ptrCast(bytes.ptr), bytes.len);
+    if (rc == c.LIBSSH2_ERROR_EAGAIN) return 0;
+    if (rc < 0) {
+        setLibssh2Error(session, "Forward write failed", @intCast(rc));
+        return -1;
+    }
+    return @intCast(rc);
+}
+
+/// Half-closes the channel after the local client stopped sending, so the
+/// remote server still delivers the rest of its response.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelSendEof(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, id: c.jint) callconv(.c) c.jboolean {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const channel = tunnelFromId(session, id) orelse return c.JNI_FALSE;
+    var attempts: u32 = 0;
+    while (attempts < tunnel_teardown_attempts) : (attempts += 1) {
+        const rc = c.libssh2_channel_send_eof(channel);
+        if (rc == 0) return c.JNI_TRUE;
+        if (rc != c.LIBSSH2_ERROR_EAGAIN) return c.JNI_FALSE;
+        if (!waitSocket(session, io_wait_timeout_ms)) return c.JNI_FALSE;
+    }
+    return c.JNI_FALSE;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelClose(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, id: c.jint) callconv(.c) void {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return;
+    const channel = tunnelFromId(session, id) orelse return;
+    session.tunnels.items[@intCast(id)] = null;
+    freeTunnelChannel(session, channel);
+}
+
+/// Waits up to timeout_ms for SSH traffic and sends a due keepalive.
+/// Returns 1 when the socket is readable, 0 on timeout, -1 when the
+/// connection is gone and the forwarding session must be rebuilt.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeTunnelWait(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, timeout_ms: c.jint) callconv(.c) c.jint {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return -1;
+    const ssh_session = session.session orelse return -1;
+    if (session.socket_fd < 0) return -1;
+
+    var next_keepalive_s: c_int = 0;
+    const keepalive_rc = c.libssh2_keepalive_send(ssh_session, &next_keepalive_s);
+    if (keepalive_rc != 0 and keepalive_rc != c.LIBSSH2_ERROR_EAGAIN) {
+        setLibssh2Error(session, "Forward keepalive failed", keepalive_rc);
+        return -1;
+    }
+
+    var events: c_short = c.POLLIN;
+    if ((c.libssh2_session_block_directions(ssh_session) & c.LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0) {
+        events |= c.POLLOUT;
+    }
+    var poll_fds: [1]c.struct_pollfd = .{.{ .fd = session.socket_fd, .events = events, .revents = 0 }};
+    const poll_rc = c.poll(&poll_fds, 1, @max(timeout_ms, 0));
+    if (poll_rc < 0) return 0;
+    if ((poll_fds[0].revents & (c.POLLERR | c.POLLHUP | c.POLLNVAL)) != 0) {
+        setError(session, "Forward connection closed", .{});
+        return -1;
+    }
+    return if (poll_rc > 0) 1 else 0;
 }
 
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpInit(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {

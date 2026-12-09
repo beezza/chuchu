@@ -22,6 +22,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.coerceAtMost
+import androidx.compose.foundation.layout.fillMaxSize
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.DisposableEffect
@@ -193,6 +198,19 @@ private fun NewTabHostPicker(
     }
 }
 
+/**
+ * Width of the left-edge strip where a rightward drag opens the session drawer.
+ * Wider than the system back-gesture inset (about 24-32 dp) so drags that begin
+ * just inside it reach the app even where gesture exclusion does not apply.
+ */
+private val DRAWER_EDGE_WIDTH = 48.dp
+
+/**
+ * Android honours at most 200 dp of back-gesture exclusion per edge, so the
+ * drawer claims that much around the middle of the left edge.
+ */
+private val DRAWER_GESTURE_EXCLUSION_HEIGHT = 200.dp
+
 @Composable
 fun TerminalScreen(
     vm: TerminalViewModel,
@@ -256,6 +274,9 @@ fun TerminalScreen(
     val keepScreenAwake by settingsRepo.keepScreenAwake.collectAsStateWithLifecycle()
     val disableAutocorrect by settingsRepo.disableAutocorrect.collectAsStateWithLifecycle()
     val keepAwakeView = LocalView.current
+    val sessionDrawer = rememberSessionDrawerState()
+    val drawerWidth =
+        (LocalConfiguration.current.screenWidthDp.dp * 0.85f).coerceAtMost(320.dp)
     DisposableEffect(hideStatusBar, keepAwakeView) {
         val window = (keepAwakeView.context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, keepAwakeView) }
@@ -706,37 +727,61 @@ fun TerminalScreen(
         SessionStatus.Reconnecting -> {
             val isReconnecting = sessionState.status == SessionStatus.Reconnecting
             if (hasSnapshot) {
-                TerminalConnectedContent(
-                    vm = vm,
-                    ui = ui,
-                    sessionState = sessionState,
-                    tabs = tabs,
-                    tabsForHost = tabsForHost,
-                    activeTabId = activeTabId,
-                    tabMode = tabMode,
-                    selectedTab = selectedTab,
-                    filesSupported = filesSupported,
-                    fileBrowserState = fileBrowserState,
-                    ghosttyTheme = ghosttyTheme,
-                    isDarkTheme = isDarkTheme,
-                    multiplexerState = multiplexerState,
-                    chuchuKeys = chuchuKeys,
-                    accessoryLayout = accessoryLayout,
-                    useSingleRowAccessoryBar = useSingleRowAccessoryBar,
-                    accessoryBarOnlyWithKeyboard = accessoryBarOnlyWithKeyboard,
-                    customKeyGroups = currentTerminalCustomKeyGroups,
-                    showCustomActionsFab = showCustomActionsFab,
-                    disableAutocorrect = disableAutocorrect,
-                    activeHostCount = activeHostCount,
-                    currentHostName = currentHostName,
-                    activeTabUsesMultiplexer = activeTab?.spec?.usesRuntimeMultiplexer == true,
-                    tabStrip = tabStrip,
-                    onNewConnection = openAnotherSessionForCurrentHost,
-                    onShowLocalShellFilesUnsupported = { showLocalShellFilesUnsupported() },
-                    onOpenSettings = onOpenSettings,
-                    tmuxEntry = { TmuxManagerEntry(activeTab?.spec, vm.tmuxManager::open) },
-                    modifier = screenInsetsModifier,
-                )
+                Box(
+                    modifier =
+                        screenInsetsModifier
+                            .fillMaxSize()
+                            .sessionDrawerEdgeSwipe(
+                                state = sessionDrawer,
+                                drawerWidth = drawerWidth,
+                                edgeWidth = DRAWER_EDGE_WIDTH,
+                                onDragStart = {
+                                    context
+                                        .getSystemService(InputMethodManager::class.java)
+                                        ?.hideSoftInputFromWindow(keepAwakeView.windowToken, 0)
+                                },
+                            )
+                ) {
+                    TerminalConnectedContent(
+                        vm = vm,
+                        ui = ui,
+                        sessionState = sessionState,
+                        tabs = tabs,
+                        tabsForHost = tabsForHost,
+                        activeTabId = activeTabId,
+                        tabMode = tabMode,
+                        selectedTab = selectedTab,
+                        filesSupported = filesSupported,
+                        fileBrowserState = fileBrowserState,
+                        ghosttyTheme = ghosttyTheme,
+                        isDarkTheme = isDarkTheme,
+                        multiplexerState = multiplexerState,
+                        chuchuKeys = chuchuKeys,
+                        accessoryLayout = accessoryLayout,
+                        useSingleRowAccessoryBar = useSingleRowAccessoryBar,
+                        accessoryBarOnlyWithKeyboard = accessoryBarOnlyWithKeyboard,
+                        customKeyGroups = currentTerminalCustomKeyGroups,
+                        showCustomActionsFab = showCustomActionsFab,
+                        disableAutocorrect = disableAutocorrect,
+                        activeHostCount = activeHostCount,
+                        currentHostName = currentHostName,
+                        activeTabUsesMultiplexer = activeTab?.spec?.usesRuntimeMultiplexer == true,
+                        tabStrip = tabStrip,
+                        onNewConnection = openAnotherSessionForCurrentHost,
+                        onShowLocalShellFilesUnsupported = { showLocalShellFilesUnsupported() },
+                        onOpenSettings = onOpenSettings,
+                        tmuxEntry = { TmuxManagerEntry(activeTab?.spec, vm.tmuxManager::open) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // Keeps the system back gesture from taking drags meant for
+                    // the drawer. It has no pointer input, so taps pass through.
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .width(DRAWER_EDGE_WIDTH)
+                            .height(DRAWER_GESTURE_EXCLUSION_HEIGHT)
+                            .systemGestureExclusion()
+                    )
+                }
             } else {
                 val hostForMessage =
                     if (tabMode == TerminalTabMode.Strip) {
@@ -791,6 +836,50 @@ fun TerminalScreen(
             onMultiplexerAttach = { name ->
                 vm.switchToMultiplexerSession(name, multiplexerState.sessionsSourceTabId)
             },
+        )
+    }
+
+    // Drawn last so it covers the tab manager and tmux overlays too.
+    val drawerTab = activeTab
+    if (drawerTab != null) {
+        val drawerSessions =
+            remember(tabs, drawerTab.spec.sessionKey) {
+                tabs.filter { it.spec.sessionKey == drawerTab.spec.sessionKey }
+            }
+        val drawerUsesTmux =
+            drawerTab.spec.multiplexer == MultiplexerType.Tmux &&
+                drawerTab.spec.usesRuntimeMultiplexer
+        TerminalSessionDrawer(
+            state = sessionDrawer,
+            drawerWidth = drawerWidth,
+            title = drawerTab.spec.tabLabel,
+            subtitle = terminalTabEndpointLabel(drawerTab),
+            sessions = drawerSessions,
+            activeTabId = activeTabId,
+            onSelectSession = { id ->
+                vm.selectTab(id)
+                vm.selectConnectionTab(ConnectionTab.Terminal)
+            },
+            onCloseSession = vm::closeTab,
+            onNewSession = openAnotherSessionForCurrentHost,
+            actions =
+                buildList {
+                    if (filesSupported) {
+                        add(SessionDrawerAction("files") { vm.selectConnectionTab(ConnectionTab.Files) })
+                    }
+                    if (drawerUsesTmux) add(SessionDrawerAction("tmux sessions", vm.tmuxManager::open))
+                    add(
+                        SessionDrawerAction("all tabs") {
+                            if (tabMode == TerminalTabMode.Strip) {
+                                ui.showGlobalTabManager = true
+                            } else {
+                                ui.showTabSheet = true
+                            }
+                        }
+                    )
+                    add(SessionDrawerAction("settings", onOpenSettings))
+                    add(SessionDrawerAction("hosts", onBack))
+                },
         )
     }
 }
