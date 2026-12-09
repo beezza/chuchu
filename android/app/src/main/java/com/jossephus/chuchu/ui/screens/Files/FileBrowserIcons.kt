@@ -210,6 +210,34 @@ fun CopyIcon(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Download icon: a downward arrow into an open tray.
+ */
+@Composable
+fun DownloadIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.1f
+        // Shaft and head of the arrow.
+        drawLine(color, Offset(w * 0.5f, h * 0.05f), Offset(w * 0.5f, h * 0.62f), stroke)
+        val head = Path().apply {
+            moveTo(w * 0.25f, h * 0.4f)
+            lineTo(w * 0.5f, h * 0.66f)
+            lineTo(w * 0.75f, h * 0.4f)
+        }
+        drawPath(head, color, style = Stroke(width = stroke))
+        // Tray.
+        val tray = Path().apply {
+            moveTo(w * 0.08f, h * 0.65f)
+            lineTo(w * 0.08f, h * 0.95f)
+            lineTo(w * 0.92f, h * 0.95f)
+            lineTo(w * 0.92f, h * 0.65f)
+        }
+        drawPath(tray, color, style = Stroke(width = stroke))
+    }
+}
+
 // ── File type icons ───────────────────────────────────────────────────────
 
 /**

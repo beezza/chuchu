@@ -127,6 +127,9 @@ import com.jossephus.chuchu.ui.security.requireUserVerification
 import com.jossephus.chuchu.ui.security.VerificationResult
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -389,6 +392,8 @@ fun TerminalScreen(
     var showTabSheet by remember { mutableStateOf(false) }
     var showGlobalTabManager by remember { mutableStateOf(false) }
     val sessionDrawer = rememberSessionDrawerState()
+    // One file download/open at a time; the progress dialog's cancel stops it.
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     val drawerWidth =
         (LocalConfiguration.current.screenWidthDp.dp * 0.85f).coerceAtMost(320.dp)
     var hasSeenTabsForHost by remember(hostId, openLocalShell) { mutableStateOf(false) }
@@ -1131,8 +1136,22 @@ fun TerminalScreen(
                             }
                         }
 
-                    var pendingDownloadBytes by remember { mutableStateOf<ByteArray?>(null) }
-                    var pendingDownloadName by remember { mutableStateOf("download.bin") }
+                    var pendingDownloadEntry by remember {
+                        mutableStateOf<com.jossephus.chuchu.ui.screens.Files.FileBrowserEntry?>(null)
+                    }
+                    var downloadTabId by remember { mutableStateOf<String?>(null) }
+
+                    fun showToastAfter(message: String, long: Boolean = false) {
+                        // NonCancellable: a cancelled download still reports why.
+                        scope.launch(NonCancellable + Dispatchers.Main) {
+                            Toast.makeText(
+                                    context,
+                                    message,
+                                    if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                                )
+                                .show()
+                        }
+                    }
                     var pendingDeleteEntry by remember {
                         mutableStateOf<com.jossephus.chuchu.ui.screens.Files.FileBrowserEntry?>(
                             null
@@ -1144,33 +1163,30 @@ fun TerminalScreen(
                             contract =
                                 ActivityResultContracts.CreateDocument("application/octet-stream")
                         ) { uri: Uri? ->
-                            val bytes = pendingDownloadBytes
-                            if (uri == null || bytes == null)
+                            val entry = pendingDownloadEntry
+                            val tabId = downloadTabId
+                            pendingDownloadEntry = null
+                            if (uri == null || entry == null || tabId == null)
                                 return@rememberLauncherForActivityResult
-                            scope.launch(Dispatchers.IO) {
-                                runCatching {
-                                        context.contentResolver.openOutputStream(uri)?.use {
-                                            it.write(bytes)
-                                        } ?: error("Cannot open destination")
+                            downloadJob = scope.launch(Dispatchers.IO) {
+                                val result = runCatching {
+                                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                                        vm.downloadFile(tabId, entry, out)
+                                    } ?: error("Cannot open destination")
+                                }
+                                result
+                                    .onSuccess { bytes ->
+                                        showToastAfter("Downloaded ${entry.name} (${formatFileSize(bytes)})")
                                     }
-                                    .onSuccess {
-                                        withContext(Dispatchers.Main) {
-                                            Toast.makeText(
-                                                    context,
-                                                    "Downloaded ${pendingDownloadName}",
-                                                    Toast.LENGTH_SHORT,
-                                                )
-                                                .show()
+                                    .onFailure { error ->
+                                        // Never leave a partial file that looks complete.
+                                        runCatching {
+                                            DocumentsContract.deleteDocument(context.contentResolver, uri)
                                         }
-                                    }
-                                    .onFailure {
-                                        withContext(Dispatchers.Main) {
-                                            Toast.makeText(
-                                                    context,
-                                                    "Download failed: ${it.message}",
-                                                    Toast.LENGTH_LONG,
-                                                )
-                                                .show()
+                                        if (error is CancellationException) {
+                                            showToastAfter("Download cancelled")
+                                        } else {
+                                            showToastAfter("Download failed: ${error.message}", long = true)
                                         }
                                     }
                             }
@@ -1251,12 +1267,14 @@ fun TerminalScreen(
                                 onImportFile = { importFileLauncher.launch("*/*") },
                                 onOpenFile = { entry ->
                                     val tabId = activeTabId ?: return@FileBrowserScreen
-                                    scope.launch(Dispatchers.IO) {
+                                    if (downloadJob?.isActive == true) return@FileBrowserScreen
+                                    downloadJob = scope.launch(Dispatchers.IO) {
+                                        val safeName = entry.name.ifBlank { "remote_file" }
+                                        val outFile = File(context.cacheDir, safeName)
                                         runCatching {
-                                                val bytes = vm.readFile(tabId, entry, 32 * 1024 * 1024)
-                                                val safeName = entry.name.ifBlank { "remote_file" }
-                                                val outFile = File(context.cacheDir, safeName)
-                                                outFile.writeBytes(bytes)
+                                                outFile.outputStream().use { out ->
+                                                    vm.downloadFile(tabId, entry, out)
+                                                }
                                                 val uri =
                                                     FileProvider.getUriForFile(
                                                         context,
@@ -1285,14 +1303,10 @@ fun TerminalScreen(
                                                     )
                                                 }
                                             }
-                                            .onFailure {
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(
-                                                            context,
-                                                            "Open failed: ${it.message}",
-                                                            Toast.LENGTH_LONG,
-                                                        )
-                                                        .show()
+                                            .onFailure { error ->
+                                                outFile.delete()
+                                                if (error !is CancellationException) {
+                                                    showToastAfter("Open failed: ${error.message}", long = true)
                                                 }
                                             }
                                     }
@@ -1300,26 +1314,11 @@ fun TerminalScreen(
                                 onDeleteFile = { entry -> pendingDeleteEntry = entry },
                                 onDownloadFile = { entry ->
                                     val tabId = activeTabId ?: return@FileBrowserScreen
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching { vm.readFile(tabId, entry, 16 * 1024 * 1024) }
-                                            .onSuccess { bytes ->
-                                                pendingDownloadBytes = bytes
-                                                pendingDownloadName = entry.name
-                                                withContext(Dispatchers.Main) {
-                                                    downloadLauncher.launch(entry.name)
-                                                }
-                                            }
-                                            .onFailure {
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(
-                                                            context,
-                                                            "Download failed: ${it.message}",
-                                                            Toast.LENGTH_LONG,
-                                                        )
-                                                        .show()
-                                                }
-                                            }
-                                    }
+                                    if (downloadJob?.isActive == true) return@FileBrowserScreen
+                                    // Pick the destination first, then stream straight into it.
+                                    pendingDownloadEntry = entry
+                                    downloadTabId = tabId
+                                    downloadLauncher.launch(entry.name)
                                 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -1811,6 +1810,13 @@ fun TerminalScreen(
                 if (uploadProgress != null) {
                     UploadProgressDialog(progress = uploadProgress)
                 }
+                val downloadProgress = fileBrowserState.downloadProgress
+                if (downloadProgress != null) {
+                    UploadProgressDialog(
+                        progress = downloadProgress,
+                        onCancel = { downloadJob?.cancel() },
+                    )
+                }
                 if (showTabSheet) {
                     val paletteAccessoryAction: (AccessoryAction) -> Unit = { action ->
                         if (
@@ -2098,7 +2104,7 @@ private fun TerminalRecoveryActions(
 }
 
 @Composable
-private fun UploadProgressDialog(progress: UploadProgress) {
+private fun UploadProgressDialog(progress: UploadProgress, onCancel: (() -> Unit)? = null) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     val barWidthDp = 240.dp
@@ -2127,7 +2133,7 @@ private fun UploadProgressDialog(progress: UploadProgress) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ChuText(
-                "\u2500\u2500\u25B2\u2500\u2500",
+                if (progress.isDownload) "\u2500\u2500\u25BC\u2500\u2500" else "\u2500\u2500\u25B2\u2500\u2500",
                 style = typography.title,
                 color = colors.accent,
             )
@@ -2167,6 +2173,17 @@ private fun UploadProgressDialog(progress: UploadProgress) {
                 style = typography.labelSmall,
                 color = colors.textMuted,
             )
+
+            if (onCancel != null) {
+                ChuButton(
+                    onClick = onCancel,
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = true,
+                    contentDescription = "cancel transfer",
+                ) {
+                    ChuText("cancel", style = typography.label, color = colors.textMuted)
+                }
+            }
         }
     }
 }

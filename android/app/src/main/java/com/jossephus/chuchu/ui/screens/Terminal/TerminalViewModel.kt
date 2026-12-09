@@ -754,8 +754,36 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         withContext(Dispatchers.Main) { refreshFileBrowser() }
     }
 
-    suspend fun readFile(tabId: String, entry: FileBrowserEntry, maxBytes: Int): ByteArray {
-        return sessionRepository.sftpReadFile(tabId, entry.path, maxBytes)
+    /**
+     * Streams [entry] into [output] with no size limit, publishing progress to
+     * the tab's file browser state until it finishes, fails or is cancelled.
+     */
+    suspend fun downloadFile(
+        tabId: String,
+        entry: FileBrowserEntry,
+        output: java.io.OutputStream,
+    ): Long {
+        val total = entry.sizeBytes ?: 0L
+        fun report(done: Long) =
+            updateFileBrowserState(tabId) {
+                it.copy(
+                    downloadProgress =
+                        UploadProgress(
+                            fileName = entry.name,
+                            bytesWritten = done,
+                            totalBytes = total,
+                            fileIndex = 0,
+                            totalFiles = 1,
+                            isDownload = true,
+                        )
+                )
+            }
+        report(0)
+        return try {
+            sessionRepository.sftpDownload(tabId, entry.path, output, ::report)
+        } finally {
+            updateFileBrowserState(tabId) { it.copy(downloadProgress = null) }
+        }
     }
 
     private fun formatMtime(epochSeconds: Long): String {

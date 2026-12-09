@@ -179,6 +179,24 @@ fun FileBrowserScreen(
                                                 )
                                             }
                                         }
+                                        if (entry.type != FileEntryType.Directory) {
+                                            ChuButton(
+                                                onClick = {
+                                                    optionsEntryPath = null
+                                                    onDownloadFile(entry)
+                                                },
+                                                variant = ChuButtonVariant.Ghost,
+                                                bracketed = false,
+                                                contentPadding =
+                                                    PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                contentDescription = "download ${entry.name}",
+                                            ) {
+                                                DownloadIcon(
+                                                    color = colors.textMuted,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
                                         ChuButton(
                                             onClick = { onCopyPath(entry.path) },
                                             variant = ChuButtonVariant.Ghost,

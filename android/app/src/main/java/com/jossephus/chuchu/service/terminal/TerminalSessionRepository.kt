@@ -21,6 +21,9 @@ import kotlinx.coroutines.withContext
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -641,6 +644,35 @@ class TerminalSessionRepository private constructor(application: Application) {
         sftpEngineForTab(tabId)?.sftpCloseWrite()
     }
 
+    /**
+     * Streams the remote file at [path] into [output], reporting bytes copied
+     * so far. Chunks are read one call at a time so the terminal keeps working
+     * during long downloads; cancelling the caller stops between chunks.
+     */
+    suspend fun sftpDownload(
+        tabId: String,
+        path: String,
+        output: java.io.OutputStream,
+        onProgress: (Long) -> Unit,
+    ): Long {
+        val engine = sftpEngineForTab(tabId) ?: throw IllegalStateException("Connection closed")
+        engine.sftpOpenRead(path)
+        var copied = 0L
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val chunk = engine.sftpReadChunk(DOWNLOAD_CHUNK_BYTES)
+                if (chunk.isEmpty()) break
+                withContext(Dispatchers.IO) { output.write(chunk) }
+                copied += chunk.size
+                onProgress(copied)
+            }
+        } finally {
+            withContext(NonCancellable) { runCatching { engine.sftpCloseRead() } }
+        }
+        return copied
+    }
+
     suspend fun sftpReadFile(tabId: String, path: String, maxBytes: Int): ByteArray =
         sftpEngineForTab(tabId)?.sftpReadFile(path, maxBytes) ?: ByteArray(0)
 
@@ -649,6 +681,9 @@ class TerminalSessionRepository private constructor(application: Application) {
     }
 
     companion object {
+        /** Matches the native per-call cap; larger chunks are faster over SFTP. */
+        private const val DOWNLOAD_CHUNK_BYTES = 256 * 1024
+
         @Volatile private var instance: TerminalSessionRepository? = null
 
         fun getInstance(application: Application): TerminalSessionRepository {
