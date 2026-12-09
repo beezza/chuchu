@@ -164,7 +164,9 @@ class TerminalSessionRepository private constructor(application: Application) {
             }
             .stateIn(scope, SharingStarted.Eagerly, emptySet())
 
-    private var attachedClients = 0
+    // Read from the session dispatcher while attach/detach happen on the main thread; volatile keeps
+    // a detached count from looking attached and building snapshots nobody asked for.
+    @Volatile private var attachedClients = 0
     private var foregroundServiceRunning = false
     private var foregroundNotificationLabel: String? = null
     private var browserWatch: Pair<Long, Job>? = null
@@ -235,6 +237,8 @@ class TerminalSessionRepository private constructor(application: Application) {
     fun attachClient() {
         attachedClients += 1
         _activeTabId.value?.let(programStatusNotifier::cancel)
+        // Frames are dropped while nothing watches, so the screen needs one now.
+        activeTab.value?.engine?.repaintNow()
     }
 
     fun setVisible(isVisible: Boolean) {
@@ -476,6 +480,8 @@ class TerminalSessionRepository private constructor(application: Application) {
                 onHostKeyVerificationRequired = { prompt, keyBytes ->
                     verification = PreflightHostKeyVerification(prompt, keyBytes)
                 },
+                // Nothing renders a probe: listing sessions only needs the command output.
+                hasAttachedClient = { false },
             )
         preflightEngine = engine
         return try {
@@ -524,6 +530,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                 plugins.multiplexers,
                 plugins.transports,
                 tailnet.network,
+                hasAttachedClient = { attachedClients > 0 },
             )
         val tab = TabSession(id, spec, engine)
         _tabs.value = _tabs.value + tab
@@ -540,6 +547,7 @@ class TerminalSessionRepository private constructor(application: Application) {
         if (_activeTabId.value == id) return
         activate(_activeTabId.value, next = tab)
         _activeTabId.value = id
+        tab.engine.repaintNow()
         reconnectIfReleased(tab)
     }
 
