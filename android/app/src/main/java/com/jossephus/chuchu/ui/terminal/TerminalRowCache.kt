@@ -94,12 +94,29 @@ internal class TerminalRowCache {
         for (entry in bucket) {
             if (matches(entry, snapshot, rowStart, cols, selFrom, selTo)) {
                 entry.lastUsedFrame = frame
-                hits++
+                // The framework drops the display lists of every node in a window that stops
+                // (another app comes to the front), so a matching row can be empty. Drawing it
+                // as-is left the unchanged rows blank after returning to the app.
+                if (entry.node.hasDisplayList()) {
+                    hits++
+                } else {
+                    misses++
+                    recordRow(entry.node, width, height, padTop, record)
+                }
                 return entry.node
             }
         }
         misses++
         val node = if (spareNodes.isEmpty()) RenderNode("termRow") else spareNodes.removeAt(spareNodes.size - 1)
+        recordRow(node, width, height, padTop, record)
+        val entry = newEntry(snapshot, rowStart, cols, selFrom, selTo, node)
+        entry.lastUsedFrame = frame
+        bucket.add(entry)
+        entryCount++
+        return node
+    }
+
+    private fun recordRow(node: RenderNode, width: Int, height: Int, padTop: Int, record: (Canvas) -> Unit) {
         node.setPosition(0, 0, width, height + padTop * 2)
         node.setUseCompositingLayer(true, null)
         val canvas = node.beginRecording(width, height + padTop * 2)
@@ -109,11 +126,6 @@ internal class TerminalRowCache {
         } finally {
             node.endRecording()
         }
-        val entry = newEntry(snapshot, rowStart, cols, selFrom, selTo, node)
-        entry.lastUsedFrame = frame
-        bucket.add(entry)
-        entryCount++
-        return node
     }
 
     fun endFrame() {
