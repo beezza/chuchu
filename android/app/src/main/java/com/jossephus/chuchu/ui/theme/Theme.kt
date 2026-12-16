@@ -12,7 +12,7 @@ import androidx.core.view.WindowCompat
 @Composable
 fun ChuTheme(
     themeName: String? = null,
-    fontName: String? = null,
+    font: ChuFont = ChuFont.default,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -21,8 +21,7 @@ fun ChuTheme(
         ?.toChuColorPalette()
         ?: ChuDarkColors
 
-    val fontOption = remember(fontName) { ChuFontOption.fromId(fontName) }
-    val typography = remember(fontOption) { chuTypographyFor(fontOption) }
+    val typography = remember(font) { chuTypographyFor(font.fontFamily(context)) }
 
     // Drive status- and navigation-bar icon brightness from the active theme's
     // background. Without this, the system clock/wifi/battery icons stay white
@@ -40,7 +39,7 @@ fun ChuTheme(
 
     CompositionLocalProvider(
         LocalChuColors provides palette,
-        LocalChuFont provides fontOption,
+        LocalChuFont provides font,
         LocalChuTypography provides typography,
         content = content,
     )

@@ -46,14 +46,15 @@ val ChuSymbolsFontFamily: FontFamily = FontFamily(
     Font(R.font.symbols_nerd_font_mono_regular, FontWeight.Normal),
 )
 
-private fun monoFamily(option: ChuFontOption): FontFamily = FontFamily(
+internal fun monoFamily(option: ChuFontOption): FontFamily = FontFamily(
     Font(option.regularFontResId, FontWeight.Normal),
     Font(option.regularFontResId, FontWeight.Medium),
     Font(option.regularFontResId, FontWeight.SemiBold),
 )
 
-fun chuTypographyFor(option: ChuFontOption): ChuTypeScale {
-    val mono = monoFamily(option)
+fun chuTypographyFor(option: ChuFontOption): ChuTypeScale = chuTypographyFor(monoFamily(option))
+
+fun chuTypographyFor(mono: FontFamily): ChuTypeScale {
     return ChuTypeScale(
         headline = TextStyle(
             fontFamily = mono,
@@ -97,7 +98,7 @@ fun chuTypographyFor(option: ChuFontOption): ChuTypeScale {
 val ChuDefaultTypography: ChuTypeScale = chuTypographyFor(ChuFontOption.default)
 
 val LocalChuTypography = staticCompositionLocalOf { ChuDefaultTypography }
-val LocalChuFont = staticCompositionLocalOf { ChuFontOption.default }
+val LocalChuFont = staticCompositionLocalOf { ChuFont.default }
 
 object ChuTypography {
     val current: ChuTypeScale

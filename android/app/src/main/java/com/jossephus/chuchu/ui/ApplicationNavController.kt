@@ -26,6 +26,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.jossephus.chuchu.R
 import com.jossephus.chuchu.data.repository.SettingsRepository
+import com.jossephus.chuchu.ui.screens.Settings.CustomFontActions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.jossephus.chuchu.plugin.PluginManager
 import com.jossephus.chuchu.service.terminal.TerminalSessionRepository
 import com.jossephus.chuchu.ui.screens.AddServer.AddServerScreen
@@ -157,6 +160,18 @@ fun ApplicationNavController() {
                 viewModel(factory = KeysViewModel.factory(application))
             val themeName by settingsRepo.themeName.collectAsStateWithLifecycle()
             val fontName by settingsRepo.fontName.collectAsStateWithLifecycle()
+            val customFonts by settingsRepo.customFonts.fonts.collectAsStateWithLifecycle()
+            val fontActions =
+                remember(settingsRepo) {
+                    CustomFontActions(
+                        stage = { uri ->
+                            withContext(Dispatchers.IO) { settingsRepo.stageFont(application.contentResolver, uri) }
+                        },
+                        commit = { staged, face -> withContext(Dispatchers.IO) { settingsRepo.commitFont(staged, face) } },
+                        discard = settingsRepo.customFonts::discard,
+                        delete = settingsRepo::deleteFont,
+                    )
+                }
             val appLockEnabled by settingsRepo.appLockEnabled.collectAsStateWithLifecycle()
             val requireAuthOnConnect by
                 settingsRepo.requireAuthOnConnect.collectAsStateWithLifecycle()
@@ -214,6 +229,8 @@ fun ApplicationNavController() {
                 onThemeModeChanged = settingsRepo::setThemeMode,
                 onLightThemeSelected = settingsRepo::setLightTheme,
                 onFontSelected = settingsRepo::setFont,
+                customFonts = customFonts,
+                fontActions = fontActions,
                 onAppLockEnabledChanged = settingsRepo::setAppLockEnabled,
                 onRequireAuthOnConnectChanged = settingsRepo::setRequireAuthOnConnect,
                 onInstallTerminfoOnServersChanged = settingsRepo::setInstallTerminfoOnServers,

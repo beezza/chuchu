@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.service.terminal.TerminalSnapshot
 import com.jossephus.chuchu.ui.theme.LocalChuFont
+import com.jossephus.chuchu.ui.theme.loadTypeface
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -100,7 +101,7 @@ fun TerminalCanvas(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val fontOption = LocalChuFont.current
+    val font = LocalChuFont.current
     val fontSizePx = with(density) { fontSizeSp.sp.toPx() }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var lastResizedGrid by remember { mutableStateOf(Pair(0, 0)) }
@@ -113,12 +114,7 @@ fun TerminalCanvas(
     val autoScrollIntervalMs = 55L
     val doubleTapTimeoutMillis = remember { ViewConfiguration.getDoubleTapTimeout().toLong() }
     val doubleTapSlopPx = remember(androidViewConfiguration) { androidViewConfiguration.scaledDoubleTapSlop.toFloat() }
-    val primaryTypeface = remember(context, fontOption) {
-        runCatching {
-            ResourcesCompat.getFont(context, fontOption.regularFontResId)
-                ?: Typeface.MONOSPACE
-        }.getOrDefault(Typeface.MONOSPACE)
-    }
+    val primaryTypeface = remember(context, font) { font.loadTypeface(context) }
     val symbolsTypeface = remember(context) {
         runCatching {
             ResourcesCompat.getFont(context, R.font.symbols_nerd_font_mono_regular)

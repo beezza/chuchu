@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.R
+import com.jossephus.chuchu.data.fonts.CustomFont
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuSwitch
@@ -82,6 +83,8 @@ fun SettingsScreen(
     onFontSelected: (String) -> Unit,
     onAppLockEnabledChanged: (Boolean) -> Unit,
     onRequireAuthOnConnectChanged: (Boolean) -> Unit,
+    customFonts: List<CustomFont> = emptyList(),
+    fontActions: CustomFontActions? = null,
     onInstallTerminfoOnServersChanged: (Boolean) -> Unit,
     onLocalShellEnabledChanged: (Boolean) -> Unit,
     onKeepScreenAwakeChanged: (Boolean) -> Unit,
@@ -197,6 +200,8 @@ fun SettingsScreen(
                                 lightThemeName = lightThemeName,
                                 onLightThemeSelected = onLightThemeSelected,
                                 onFontSelected = onFontSelected,
+                                customFonts = customFonts,
+                                fontActions = fontActions,
                                 appLockEnabled = appLockEnabled,
                                 requireAuthOnConnect = requireAuthOnConnect,
                                 onAppLockEnabledChanged = onAppLockEnabledChanged,
@@ -291,6 +296,8 @@ private fun GeneralSettings(
     lightThemeName: String,
     onLightThemeSelected: (String) -> Unit,
     onFontSelected: (String) -> Unit,
+    customFonts: List<CustomFont>,
+    fontActions: CustomFontActions?,
     appLockEnabled: Boolean,
     requireAuthOnConnect: Boolean,
     onAppLockEnabledChanged: (Boolean) -> Unit,
@@ -310,7 +317,12 @@ private fun GeneralSettings(
         onThemeModeChanged = onThemeModeChanged,
     )
     Spacer(modifier = Modifier.height(16.dp))
-    FontSelectorSection(currentFont = currentFont, onFontSelected = onFontSelected)
+    FontSelectorSection(
+        currentFont = currentFont,
+        onFontSelected = onFontSelected,
+        customFonts = customFonts,
+        fontActions = fontActions,
+    )
     Spacer(modifier = Modifier.height(16.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         ChuText("── ", style = typography.labelSmall, color = colors.textMuted)

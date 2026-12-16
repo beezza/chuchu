@@ -1,15 +1,25 @@
 package com.jossephus.chuchu.data.repository
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.jossephus.chuchu.data.fonts.CustomFont
+import com.jossephus.chuchu.data.fonts.CustomFontStore
+import com.jossephus.chuchu.data.fonts.FontImportException
+import com.jossephus.chuchu.data.fonts.StagedFont
 import com.jossephus.chuchu.ui.screens.SessionBrowser.SessionPickerStyle
 import com.jossephus.chuchu.ui.screens.Terminal.TerminalTabMode
 import com.jossephus.chuchu.ui.terminal.BuiltinShortcutStore
 import com.jossephus.chuchu.ui.terminal.TerminalAccessoryLayoutStore
+import com.jossephus.chuchu.ui.theme.ChuFont
 import com.jossephus.chuchu.ui.theme.ChuFontOption
+import com.jossephus.chuchu.ui.theme.validateImportedFont
 import com.jossephus.chuchu.ui.theme.ThemeMode
 import com.jossephus.chuchu.ui.terminal.TerminalCustomActionStore
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,9 +35,13 @@ class SettingsRepository(context: Context) {
     private val _themeName = MutableStateFlow(prefs.getString(KEY_THEME, DEFAULT_THEME) ?: DEFAULT_THEME)
     val themeName: StateFlow<String> = _themeName.asStateFlow()
 
-    private val _fontName = MutableStateFlow(
-        ChuFontOption.fromId(prefs.getString(KEY_FONT, DEFAULT_FONT)).id,
-    )
+    /**
+     * Font files added in settings. files/fonts is excluded from backups (see res/xml): the
+     * selected font id lives in shared prefs, which are not backed up either.
+     */
+    val customFonts = CustomFontStore(File(context.filesDir, "fonts"))
+
+    private val _fontName = MutableStateFlow(normalizeFontId(prefs.getString(KEY_FONT, DEFAULT_FONT)))
     val fontName: StateFlow<String> = _fontName.asStateFlow()
 
     private val _accessoryLayoutIds = MutableStateFlow(loadAccessoryLayoutIds())
@@ -105,8 +119,43 @@ class SettingsRepository(context: Context) {
         _themeName.value = name
     }
 
+    /** Settings' font id resolved to a bundled or imported font; unknown ids get the default. */
+    fun resolveFont(id: String?): ChuFont =
+        customFonts.find(id)?.let { ChuFont.Custom(it) } ?: ChuFont.Bundled(ChuFontOption.fromId(id))
+
+    /**
+     * Copies the font at [uri] in and checks it. Throws [FontImportException] for files that
+     * are not usable fonts. Blocking: call off the main thread.
+     */
+    fun stageFont(resolver: ContentResolver, uri: Uri): StagedFont {
+        val displayName =
+            runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }
+                .getOrNull()
+        return resolver.openInputStream(uri)?.use { input -> customFonts.stage(input, displayName) }
+            ?: throw FontImportException(FontImportException.Reason.NotAFont)
+    }
+
+    /** Lists font [face] of [staged] and selects it. Blocking: call off the main thread. */
+    fun commitFont(staged: StagedFont, face: Int): CustomFont {
+        val font = customFonts.commit(staged, face, ::validateImportedFont)
+        setFont(font.id)
+        return font
+    }
+
+    /** Removes an imported font; if it was in use the default font takes over. */
+    fun deleteFont(id: String) {
+        customFonts.delete(id)
+        if (_fontName.value == id) setFont(DEFAULT_FONT)
+    }
+
+    private fun normalizeFontId(id: String?): String = resolveFont(id).id
+
     fun setFont(name: String) {
-        val normalized = ChuFontOption.fromId(name).id
+        val normalized = normalizeFontId(name)
         prefs.edit().putString(KEY_FONT, normalized).apply()
         _fontName.value = normalized
     }

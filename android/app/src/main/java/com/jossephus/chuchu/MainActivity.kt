@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,7 +87,9 @@ fun AppRoot() {
         lightThemeName = lightThemeName,
     )
 
-    ChuTheme(themeName = resolvedThemeName, fontName = fontName) {
+    val customFonts by settings.customFonts.fonts.collectAsStateWithLifecycle()
+    val font = remember(fontName, customFonts) { settings.resolveFont(fontName) }
+    ChuTheme(themeName = resolvedThemeName, font = font) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
