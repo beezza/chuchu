@@ -56,6 +56,8 @@ import com.jossephus.chuchu.R
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.PluginManager
+import com.jossephus.chuchu.ui.screens.SessionBrowser.SessionPickerStyle
+import com.jossephus.chuchu.ui.screens.SessionBrowser.opensSessionBrowser
 import com.jossephus.chuchu.service.terminal.TerminalSessionRepository
 import com.jossephus.chuchu.service.terminal.PortForwardStatus
 import com.jossephus.chuchu.model.label
@@ -83,6 +85,10 @@ fun ServerListScreen(
     onDeleteServer: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Decides whether "connect" already shows the server's session list. */
+    sessionPickerStyle: SessionPickerStyle = SessionPickerStyle.Panel,
+    /** Opens the list of sessions already on the server, to attach to one of them. */
+    onOpenServerSessions: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
@@ -95,6 +101,7 @@ fun ServerListScreen(
     var selectedHostId by remember { mutableStateOf<Long?>(null) }
     var pendingDisconnectHostId by remember { mutableStateOf<Long?>(null) }
     var pendingConnectHostId by remember { mutableStateOf<Long?>(null) }
+    var pendingOpenSessions by remember { mutableStateOf(false) }
     var pendingLocalShell by remember { mutableStateOf(false) }
     var isSearchVisible by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -102,10 +109,13 @@ fun ServerListScreen(
     ) {
         val hostId = pendingConnectHostId
         val openLocalShell = pendingLocalShell
+        val openSessions = pendingOpenSessions
         pendingConnectHostId = null
         pendingLocalShell = false
+        pendingOpenSessions = false
         when {
             openLocalShell -> onOpenLocalShell()
+            hostId != null && openSessions -> onOpenServerSessions(hostId)
             hostId != null -> onConnectServer(hostId)
         }
     }
@@ -267,6 +277,17 @@ fun ServerListScreen(
                             },
                             onDisconnect = {
                                 pendingDisconnectHostId = host.id
+                            },
+                            sessionPickerStyle = sessionPickerStyle,
+                            onOpenSessions = {
+                                selectedHostId = null
+                                if (needsNotificationPermission()) {
+                                    pendingConnectHostId = host.id
+                                    pendingOpenSessions = true
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onOpenServerSessions(host.id)
+                                }
                             },
                         )
                     }
@@ -440,10 +461,17 @@ private fun HostCard(
     onEdit: () -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    sessionPickerStyle: SessionPickerStyle,
+    onOpenSessions: () -> Unit,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     val plugins = PluginManager.getInstance(LocalContext.current)
+    // "open" lists the server's sessions; it is left out where the host has no session list
+    // or where "connect" already shows one (session picker set to browser).
+    val showOpen =
+        host.opensSessionBrowser(SessionPickerStyle.Browser, plugins) &&
+            !host.opensSessionBrowser(sessionPickerStyle, plugins)
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val maxSwipePx = with(density) { 132.dp.toPx() }
@@ -634,6 +662,24 @@ private fun HostCard(
                                     style = typography.label,
                                     color = colors.textMuted,
                                 )
+                            }
+                            if (showOpen) {
+                                ChuButton(
+                                    onClick = onOpenSessions,
+                                    variant = ChuButtonVariant.Outlined,
+                                    bracketed = true,
+                                    borderColor = colors.accent,
+                                    testTag = "host_open_${host.id}",
+                                    contentDescription =
+                                        stringResource(R.string.server_list_cd_open_sessions_on, host.name),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    ChuText(
+                                        stringResource(R.string.action_open),
+                                        style = typography.label,
+                                        color = colors.accent,
+                                    )
+                                }
                             }
                             ChuButton(
                                 onClick = {

@@ -87,6 +87,7 @@
     <string name="server_list_cd_open_local_shell">Open local shell</string>
     <string name="server_list_swipe_disconnect">[disconnect]</string>
     <string name="server_list_cd_connect_to">Connect to %1$s</string>
+    <string name="server_list_cd_open_sessions_on">Open an existing session on %1$s</string>
     <string name="server_list_cd_disconnect_from">Disconnect from %1$s</string>
 
     <!-- Add / edit server -->

@@ -26,6 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.jossephus.chuchu.R
 import com.jossephus.chuchu.data.repository.SettingsRepository
+import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.ui.screens.Settings.CustomFontActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,6 +105,24 @@ fun ApplicationNavController() {
             val sessionPickerStyle by settingsRepo.sessionPickerStyle.collectAsStateWithLifecycle()
             val hosts by vm.hosts.collectAsStateWithLifecycle()
             val searchQuery by vm.search.collectAsStateWithLifecycle()
+            // Connecting and listing a server's sessions both log in, so both honour the
+            // "verify before connect" settings.
+            val navigateAfterVerification: (HostProfile?, String) -> Unit = { host, route ->
+                val mustVerify = requireAuthOnConnect || host?.requireAuthOnConnect == true
+                if (!mustVerify) {
+                    navController.navigate(route)
+                } else {
+                    requireUserVerification(
+                        context = context,
+                        title = context.getString(R.string.verification_connect_title),
+                        subtitle = context.getString(R.string.verification_connect_subtitle),
+                    ) { result ->
+                        if (result == VerificationResult.Success) {
+                            navController.navigate(route)
+                        }
+                    }
+                }
+            }
             ServerListScreen(
                 hosts = hosts,
                 searchQuery = searchQuery,
@@ -130,23 +149,13 @@ fun ApplicationNavController() {
                 onCopyServer = { id -> navController.navigate("servers/copy/$id") },
                 onConnectServer = { id ->
                     val host = hosts.firstOrNull { it.id == id }
-                    val hostRequiresAuth = host?.requireAuthOnConnect == true
-                    val mustVerify = requireAuthOnConnect || hostRequiresAuth
                     val route =
                         if (host != null && host.opensSessionBrowser(sessionPickerStyle, PluginManager.getInstance(context))) "sessions/$id" else "terminal/$id"
-                    if (!mustVerify) {
-                        navController.navigate(route)
-                    } else {
-                        requireUserVerification(
-                            context = context,
-                            title = context.getString(R.string.verification_connect_title),
-                            subtitle = context.getString(R.string.verification_connect_subtitle),
-                        ) { result ->
-                            if (result == VerificationResult.Success) {
-                                navController.navigate(route)
-                            }
-                        }
-                    }
+                    navigateAfterVerification(host, route)
+                },
+                sessionPickerStyle = sessionPickerStyle,
+                onOpenServerSessions = { id ->
+                    navigateAfterVerification(hosts.firstOrNull { it.id == id }, "sessions/$id")
                 },
                 onDeleteServer = vm::deleteServer,
                 onOpenSettings = { navController.navigate("settings") },
