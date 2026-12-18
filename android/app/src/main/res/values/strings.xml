@@ -359,6 +359,9 @@
     <string name="notification_title">Chuchu connected</string>
     <string name="notification_default_label">Active session</string>
     <string name="notification_action_disconnect">Disconnect</string>
+    <string name="progress_in_progress">in progress</string>
+    <string name="progress_error">error</string>
+    <string name="progress_paused">paused</string>
     <string name="program_status_channel_name">Program status</string>
     <string name="program_status_channel_description">Tells you when a program in another tab finishes, fails or needs you</string>
     <string name="program_status_default_program">A program</string>

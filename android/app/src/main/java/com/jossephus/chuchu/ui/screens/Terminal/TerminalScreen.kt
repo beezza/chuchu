@@ -845,6 +845,7 @@ fun TerminalScreen(
                         tmuxEntry = { TmuxManagerEntry(activeTab?.spec, vm.tmuxManager::open) },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    TerminalProgressBar(sessionState.progress, Modifier.align(Alignment.TopCenter))
                     // Keeps the system back gesture from taking drags meant for
                     // the drawer. It has no pointer input, so taps pass through.
                     Box(

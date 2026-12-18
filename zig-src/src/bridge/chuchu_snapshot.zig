@@ -151,6 +151,9 @@ const ChuchuTerminal = struct {
     program_status_reports: std.ArrayList(u8) = .empty,
     // Queued desktop notifications: title 0x1f body 0x1e, one record each.
     desktop_notifications: std.ArrayList(u8) = .empty,
+    // Latest OSC 9;4 progress report, encoded as (state << 8) | percent (0xff: no percent).
+    progress_code: c.jint = 0,
+    progress_dirty: bool = false,
     snapshot_buffer: std.ArrayList(u8) = .empty,
     snapshot_extras_scratch: std.ArrayList(u32) = .empty,
     image_snapshot_buffer: std.ArrayList(u8) = .empty,
@@ -186,6 +189,10 @@ const ChuchuStreamHandler = struct {
         }
         if (action == .show_desktop_notification) {
             queueDesktopNotification(self.owner, value.title, value.body);
+        }
+        if (action == .progress_report) {
+            self.owner.progress_code = encodeProgress(value);
+            self.owner.progress_dirty = true;
         }
         self.inner.vt(action, value);
     }
@@ -439,6 +446,20 @@ fn chuchuProgramStatus(handler: *ghostty.TerminalStream.Handler, report: ghostty
 fn chuchuSemanticPrompt(handler: *ghostty.TerminalStream.Handler, event: ghostty.TerminalStream.Handler.SemanticPrompt) void {
     if (event.kind != .prompt_start or event.prompt_kind != .primary) return;
     queueProgramStatus(terminalFromHandler(handler), PROGRAM_STATUS_PROMPT);
+}
+
+/// Packs a progress report for the host: state in the high byte (remove 0, set 1, error 2,
+/// indeterminate 3, pause 4), percent 0-100 in the low byte, 0xff when the report has none.
+fn encodeProgress(report: ghostty.osc.Command.ProgressReport) c.jint {
+    const state: c.jint = switch (report.state) {
+        .remove => 0,
+        .set => 1,
+        .@"error" => 2,
+        .indeterminate => 3,
+        .pause => 4,
+    };
+    const percent: c.jint = if (report.progress) |p| @min(p, 100) else 0xff;
+    return (state << 8) | percent;
 }
 
 fn queueDesktopNotification(terminal: *ChuchuTerminal, title: []const u8, body: []const u8) void {
@@ -820,6 +841,16 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainDe
     if (queue.items.len == 0) return null;
     defer queue.clearRetainingCapacity();
     return jniByteArrayFromBytes(env, queue.items);
+}
+
+/// Returns the progress reported since the last poll, or -1 when it has not changed.
+export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativePollProgress(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jint {
+    _ = env;
+    _ = thiz;
+    const terminal = chuchuFromHandle(handle) orelse return -1;
+    if (!terminal.progress_dirty) return -1;
+    terminal.progress_dirty = false;
+    return terminal.progress_code;
 }
 
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeRenderHoldActive(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {

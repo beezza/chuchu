@@ -348,6 +348,9 @@
     <string name="notification_title">Chuchu 已连接</string>
     <string name="notification_default_label">活动中的会话</string>
     <string name="notification_action_disconnect">断开</string>
+    <string name="progress_in_progress">进行中</string>
+    <string name="progress_error">出错</string>
+    <string name="progress_paused">已暂停</string>
     <string name="program_status_channel_name">程序状态</string>
     <string name="program_status_channel_description">其他标签页中的程序完成、失败或需要你处理时通知你</string>
     <string name="program_status_default_program">程序</string>

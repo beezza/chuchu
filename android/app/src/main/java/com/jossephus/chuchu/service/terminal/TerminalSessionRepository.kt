@@ -119,6 +119,29 @@ class TerminalSessionRepository private constructor(application: Application) {
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
+    /**
+     * The progress the session notification shows: the active tab's report, else the first
+     * other tab that has one.
+     */
+    val notificationProgress: StateFlow<TabProgress?> =
+        combine(_tabs, _activeTabId) { tabs, id -> tabs.sortedByDescending { it.id == id } }
+            .flatMapLatest { tabs ->
+                if (tabs.isEmpty()) {
+                    flowOf(null)
+                } else {
+                    combine(
+                        tabs.map { tab ->
+                            tab.sessionState
+                                .map { it.progress }
+                                .distinctUntilChanged()
+                                .map { progress -> progress?.let { TabProgress(tab.notificationTitle(), it) } }
+                        },
+                    ) { reports -> reports.firstNotNullOfOrNull { it } }
+                }
+            }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, null)
+
     private val _tabToShow = MutableStateFlow<TabSession?>(null)
     val tabToShow: StateFlow<TabSession?> = _tabToShow.asStateFlow()
 

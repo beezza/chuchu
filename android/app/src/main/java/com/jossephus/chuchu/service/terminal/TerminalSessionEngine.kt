@@ -83,6 +83,7 @@ data class SessionState(
     val pwd: String? = null,
     val bellCount: Int = 0,
     val programStatus: ProgramStatus? = null,
+    val progress: TerminalProgress? = null,
     val nativeVersion: String? = null,
     val reconnectAttempt: Int = 0,
     val error: String? = null,
@@ -176,6 +177,8 @@ class TerminalSessionEngine(
     private var title: String? = null
     private var pwd: String? = null
     private val programStatus = ProgramStatusRecords()
+    private var progress: TerminalProgress? = null
+    private var progressExpiry: Job? = null
     private val _alerts =
         MutableSharedFlow<TerminalAlert>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -814,6 +817,7 @@ class TerminalSessionEngine(
             title = null
             pwd = null
             programStatus.clear()
+            clearProgress()
             images = emptyList()
             _state.value =
                 SessionState(
@@ -930,7 +934,9 @@ class TerminalSessionEngine(
                         localShellService.close()
                         if (!disconnectRequested && !failed) {
                             programStatus.clear()
-                            _state.value = _state.value.copy(status = SessionStatus.Disconnected, programStatus = null)
+                            clearProgress()
+                            _state.value =
+                                _state.value.copy(status = SessionStatus.Disconnected, programStatus = null, progress = null)
                         }
                     }
                     ReadLoopExitAction.RequireManualReconnect -> {
@@ -1131,7 +1137,8 @@ class TerminalSessionEngine(
         closePluginConnection()
         handle = bridge.nativeCreate(cols, rows, 1000)
         programStatus.clear()
-        _state.value = _state.value.copy(programStatus = null)
+        clearProgress()
+        _state.value = _state.value.copy(programStatus = null, progress = null)
         applyTerminalOptions()
 
         when (params.transport) {
@@ -1752,7 +1759,10 @@ class TerminalSessionEngine(
             // so those are read even though the frame is not.
             drainAlerts()
             val status = drainProgramStatus()
-            if (status != _state.value.programStatus) _state.value = _state.value.copy(programStatus = status)
+            val currentProgress = drainProgress()
+            if (status != _state.value.programStatus || currentProgress != _state.value.progress) {
+                _state.value = _state.value.copy(programStatus = status, progress = currentProgress)
+            }
             lastSnapshotAtMs = System.currentTimeMillis()
             return
         }
@@ -1762,6 +1772,31 @@ class TerminalSessionEngine(
     private fun drainProgramStatus(): ProgramStatus? {
         bridge.nativeDrainProgramStatus(handle)?.let(programStatus::apply)
         return programStatus.current
+    }
+
+    private fun clearProgress() {
+        progress = null
+        progressExpiry?.cancel()
+        progressExpiry = null
+    }
+
+    /** Applies a new OSC 9;4 report, if any, and restarts the timer that clears a stale one. */
+    private fun drainProgress(): TerminalProgress? {
+        val code = bridge.nativePollProgress(handle)
+        if (code == TerminalProgress.UNCHANGED) return progress
+        progress = TerminalProgress.next(progress, code)
+        progressExpiry?.cancel()
+        progressExpiry =
+            if (progress == null) {
+                null
+            } else {
+                scope.launch(dispatcher) {
+                    delay(TerminalProgress.STALE_AFTER_MS)
+                    progress = null
+                    _state.value = _state.value.copy(progress = null)
+                }
+            }
+        return progress
     }
 
     /** Publishes pending bells and OSC 9/777 notifications; returns the bell count. */
@@ -1786,6 +1821,7 @@ class TerminalSessionEngine(
             val nextClipboard = bridge.nativePollClipboard(handle)
             val bellCount = drainAlerts()
             val currentProgramStatus = drainProgramStatus()
+            val currentProgress = drainProgress()
             if (nextTitle != null) {
                 title = nextTitle
             }
@@ -1802,6 +1838,7 @@ class TerminalSessionEngine(
                     pwd = pwd,
                     bellCount = bellCount,
                     programStatus = currentProgramStatus,
+                    progress = currentProgress,
                     nativeVersion = nativeVersion,
                     handle = handle,
                 )
