@@ -198,7 +198,14 @@ class TerminalSessionRepository private constructor(application: Application) {
     private var mirroredGroup: MirrorKey? = null
     private val programStatusNotifier = ProgramStatusNotifier(appContext)
     private val alertNotifier = TerminalAlertNotifier(appContext)
+    private val screenWaker = ScreenWaker(appContext)
     private val alertPacing = mutableMapOf<String, AlertPacing>()
+    /**
+     * The last notification each tab sent while hidden. Showing the tab clears the system
+     * notification (for example when it woke the screen with the app still in front), so the
+     * terminal screen shows this instead.
+     */
+    private val unseenAlerts = mutableMapOf<String, TerminalAlert.Notification>()
     private val programStates = mutableMapOf<String, Pair<String, ProgramState>?>()
     private var visible = false
 
@@ -226,6 +233,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                         alertPacing.remove(id)
                         alertNotifier.cancel(id)
                     }
+                    unseenAlerts.keys.retainAll(open)
                     tabs.map { tab -> tab.engine.alerts.map { alert -> tab to alert } }.merge()
                 }
                 .collect { (tab, alert) -> notifyAlert(tab, alert) }
@@ -323,7 +331,15 @@ class TerminalSessionRepository private constructor(application: Application) {
             }
             if (visible && attachedClients > 0 && _activeTabId.value == tab.id) continue
             programStatusNotifier.notify(tab.id, tab.notificationTitle(), status)
+            wakeScreenForNotification()
         }
+    }
+
+    /** Hands the terminal screen the notification [tabId] sent while it was not on screen. */
+    fun takeUnseenAlert(tabId: String): TerminalAlert.Notification? = unseenAlerts.remove(tabId)
+
+    private fun wakeScreenForNotification() {
+        if (settingsRepository.wakeScreenForAlerts.value) screenWaker.wakeIfOff()
     }
 
     private fun cancelTabNotifications(tabId: String) {
@@ -338,6 +354,8 @@ class TerminalSessionRepository private constructor(application: Application) {
         val pacing = alertPacing.getOrPut(tab.id, ::AlertPacing)
         if (!pacing.allow(alert, SystemClock.elapsedRealtime())) return
         alertNotifier.notify(tab.id, tab.notificationTitle(), alert)
+        if (alert is TerminalAlert.Notification) unseenAlerts[tab.id] = alert
+        wakeScreenForNotification()
     }
 
     private fun TabSession.notificationTitle(): String {

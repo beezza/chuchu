@@ -18,6 +18,7 @@ import com.jossephus.chuchu.plugin.api.RemoteMultiplexerSession
 import com.jossephus.chuchu.service.multiplexer.TmuxSessionInfo
 import com.jossephus.chuchu.service.ssh.SshJumpHost
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
+import com.jossephus.chuchu.service.terminal.TerminalAlert
 import com.jossephus.chuchu.service.terminal.ForwardableLink
 import com.jossephus.chuchu.service.terminal.HostKeyPrompt
 import com.jossephus.chuchu.service.terminal.SessionState
@@ -605,6 +606,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
      * apart from [multiplexerState], which the tab manager's attach panel owns, so opening
      * the drawer never clears or redirects that panel.
      */
+    fun takeUnseenAlert(tabId: String): TerminalAlert.Notification? = sessionRepository.takeUnseenAlert(tabId)
+
     fun refreshDrawerServerSessions() {
         val tab = sessionRepository.activeTab.value
         if (tab == null || !tab.spec.usesRuntimeMultiplexer) {

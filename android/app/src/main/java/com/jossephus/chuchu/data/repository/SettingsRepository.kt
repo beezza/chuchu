@@ -84,6 +84,10 @@ class SettingsRepository(context: Context) {
     /** Bells and OSC 9/777 notifications from tabs not on screen become system notifications. */
     val terminalAlertNotifications: StateFlow<Boolean> = _terminalAlertNotifications.asStateFlow()
 
+    private val _wakeScreenForAlerts = MutableStateFlow(prefs.getBoolean(KEY_WAKE_SCREEN_FOR_ALERTS, true))
+    /** Turn the screen on when one of those notifications arrives while it is off. */
+    val wakeScreenForAlerts: StateFlow<Boolean> = _wakeScreenForAlerts.asStateFlow()
+
     private val _dimWhenIdleMinutes =
         MutableStateFlow(normalizeDimMinutes(prefs.getInt(KEY_DIM_WHEN_IDLE_MINUTES, 0)))
     /** Minutes without output before a kept-awake terminal dims; 0 turns dimming off. */
@@ -244,6 +248,11 @@ class SettingsRepository(context: Context) {
         _terminalAlertNotifications.value = enabled
     }
 
+    fun setWakeScreenForAlerts(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WAKE_SCREEN_FOR_ALERTS, enabled).apply()
+        _wakeScreenForAlerts.value = enabled
+    }
+
     fun setDimWhenIdleMinutes(minutes: Int) {
         val normalized = normalizeDimMinutes(minutes)
         prefs.edit().putInt(KEY_DIM_WHEN_IDLE_MINUTES, normalized).apply()
@@ -340,6 +349,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_TERMINAL_ALERT_NOTIFICATIONS = "terminal_alert_notifications"
         private const val KEY_DIM_WHEN_IDLE_MINUTES = "dim_when_idle_minutes"
+        private const val KEY_WAKE_SCREEN_FOR_ALERTS = "wake_screen_for_alerts"
         /** Offered idle times before dimming, in minutes; 0 is off. */
         val DIM_WHEN_IDLE_CHOICES = listOf(0, 1, 5, 15)
         private const val KEY_HIDE_STATUS_BAR = "terminal_hide_status_bar"

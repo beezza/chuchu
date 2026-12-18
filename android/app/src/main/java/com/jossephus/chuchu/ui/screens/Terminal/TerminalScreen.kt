@@ -349,6 +349,11 @@ fun TerminalScreen(
     LaunchedEffect(activeTab, lifecycleOwner) {
         val tab = activeTab ?: return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // A notification that arrived while the screen was off or the app hidden.
+            vm.takeUnseenAlert(tab.id)?.let { alert ->
+                dimmer.wake()
+                bannerAlert = alert
+            }
             launch {
                 tab.sessionState
                     .map { it.snapshot }

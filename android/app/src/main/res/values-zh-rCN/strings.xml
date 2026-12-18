@@ -507,6 +507,8 @@
     <string name="terminal_alert_channel_description">你没有在看的终端标签页发出的响铃和通知（OSC 9 / 777）</string>
     <string name="settings_terminal_alerts">响铃时通知</string>
     <string name="settings_terminal_alerts_hint">你没有在看的标签页响铃或发送通知（OSC 9 / 777）时，显示手机通知</string>
+    <string name="settings_wake_screen_for_alerts">通知时点亮屏幕</string>
+    <string name="settings_wake_screen_for_alerts_hint">屏幕关闭时收到响铃、终端通知或程序状态通知，点亮屏幕</string>
     <string name="settings_dim_when_idle">空闲时调暗</string>
     <string name="settings_dim_when_idle_hint">屏幕保持常亮或已锁定时，没有输出超过这段时间后调暗；有新输出或触摸时恢复亮度</string>
     <string name="settings_dim_when_idle_off">关</string>

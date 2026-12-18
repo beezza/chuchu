@@ -526,6 +526,8 @@
     <string name="terminal_alert_channel_description">Bells and notifications (OSC 9 / 777) from terminal tabs you are not looking at</string>
     <string name="settings_terminal_alerts">notify on bell</string>
     <string name="settings_terminal_alerts_hint">when a tab you are not looking at rings the bell or sends a notification (OSC 9 / 777), show a phone notification</string>
+    <string name="settings_wake_screen_for_alerts">wake screen for notifications</string>
+    <string name="settings_wake_screen_for_alerts_hint">turn the screen on when a bell, terminal notification or program status notification arrives while it is off</string>
     <string name="settings_dim_when_idle">dim when idle</string>
     <string name="settings_dim_when_idle_hint">while the screen is kept awake or locked, dim it after this long without output; new output or a touch brightens it</string>
     <string name="settings_dim_when_idle_off">off</string>

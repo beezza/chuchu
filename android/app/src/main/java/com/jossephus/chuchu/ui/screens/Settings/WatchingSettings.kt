@@ -33,6 +33,7 @@ internal fun WatchingSettings() {
     val settings = remember(context) { SettingsRepository.getInstance(context) }
     val alertsEnabled by settings.terminalAlertNotifications.collectAsStateWithLifecycle()
     val dimMinutes by settings.dimWhenIdleMinutes.collectAsStateWithLifecycle()
+    val wakeScreen by settings.wakeScreenForAlerts.collectAsStateWithLifecycle()
 
     ChuCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -49,6 +50,24 @@ internal fun WatchingSettings() {
                 )
             }
             ChuSwitch(checked = alertsEnabled, onCheckedChange = settings::setTerminalAlertNotifications)
+        }
+    }
+
+    ChuCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                ChuText(stringResource(R.string.settings_wake_screen_for_alerts), style = typography.label)
+                ChuText(
+                    stringResource(R.string.settings_wake_screen_for_alerts_hint),
+                    style = typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+            ChuSwitch(checked = wakeScreen, onCheckedChange = settings::setWakeScreenForAlerts)
         }
     }
 
