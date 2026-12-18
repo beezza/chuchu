@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.stringResource
+import com.jossephus.chuchu.R
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +76,8 @@ fun KeyboardAccessoryBar(
     onOpenFiles: (() -> Unit)? = null,
     useSingleRow: Boolean = false,
     horizontalPadding: Dp = 8.dp,
+    /** Shows a lock key that switches the terminal to watching mode. */
+    onLock: (() -> Unit)? = null,
     verticalPadding: Dp = 6.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -135,6 +139,7 @@ fun KeyboardAccessoryBar(
                     buttonHeight = buttonHeight,
                     buttonPadding = buttonPadding,
                 )
+                LockButton(onLock = onLock, buttonHeight = buttonHeight, buttonPadding = buttonPadding)
             }
             // Keep the return scoped to Column instead of exiting
             // KeyboardAccessoryBar during composition.
@@ -173,6 +178,7 @@ fun KeyboardAccessoryBar(
                     buttonHeight = buttonHeight,
                     buttonPadding = buttonPadding,
                 )
+                LockButton(onLock = onLock, buttonHeight = buttonHeight, buttonPadding = buttonPadding)
             },
         )
     }
@@ -446,6 +452,26 @@ private fun SettingsButton(
         contentPadding = buttonPadding,
     ) {
         ChuText("⚙", style = typography.label)
+    }
+}
+
+@Composable
+private fun LockButton(
+    onLock: (() -> Unit)?,
+    buttonHeight: Dp,
+    buttonPadding: PaddingValues,
+) {
+    val typography = ChuTypography.current
+    if (onLock == null) return
+    ChuButton(
+        onClick = onLock,
+        variant = ChuButtonVariant.Outlined,
+        modifier = Modifier.height(buttonHeight),
+        contentPadding = buttonPadding,
+        contentDescription = stringResource(R.string.terminal_lock),
+        testTag = "terminal_lock",
+    ) {
+        ChuText("🔒", style = typography.label)
     }
 }
 

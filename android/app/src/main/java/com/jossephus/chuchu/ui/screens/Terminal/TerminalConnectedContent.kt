@@ -273,6 +273,7 @@ internal fun TerminalConnectedContent(
             Spacer(modifier = Modifier.height(6.dp))
             if (selectedTab == ConnectionTab.Terminal) {
                 TerminalBottomBar(
+                    onLock = { ui.locked = true },
                     hostName = currentHostName,
                     showHostName = activeHostCount > 1,
                     localShellFilesMessage = ui.localShellFilesMessage,

@@ -52,7 +52,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -172,6 +176,11 @@ class TerminalSessionEngine(
     private var title: String? = null
     private var pwd: String? = null
     private val programStatus = ProgramStatusRecords()
+    private val _alerts =
+        MutableSharedFlow<TerminalAlert>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Bells and desktop notifications, including those from while no screen was attached. */
+    val alerts: SharedFlow<TerminalAlert> = _alerts.asSharedFlow()
     private var images: List<ImagePlacement> = emptyList()
     private var pendingColorScheme: Int? = null
     private var pendingDefaultColors: DefaultColors? = null
@@ -1739,10 +1748,30 @@ class TerminalSessionEngine(
             // An OSC 52 request received while nobody watched is dropped too: it would otherwise
             // land on the clipboard at the next repaint, overwriting what the user copied since.
             bridge.nativePollClipboard(handle)
+            // Bells, notifications and program status are what a hidden tab should still report,
+            // so those are read even though the frame is not.
+            drainAlerts()
+            val status = drainProgramStatus()
+            if (status != _state.value.programStatus) _state.value = _state.value.copy(programStatus = status)
             lastSnapshotAtMs = System.currentTimeMillis()
             return
         }
         traceSection("term.emitSnapshot") { emitSnapshotTraced() }
+    }
+
+    private fun drainProgramStatus(): ProgramStatus? {
+        bridge.nativeDrainProgramStatus(handle)?.let(programStatus::apply)
+        return programStatus.current
+    }
+
+    /** Publishes pending bells and OSC 9/777 notifications; returns the bell count. */
+    private fun drainAlerts(): Int {
+        val bellCount = bridge.nativeDrainBellCount(handle)
+        if (bellCount > 0) _alerts.tryEmit(TerminalAlert.Bell)
+        bridge.nativeDrainDesktopNotifications(handle)
+            ?.let(TerminalAlert::parseNotifications)
+            ?.forEach { _alerts.tryEmit(it) }
+        return bellCount
     }
 
     private fun emitSnapshotTraced() {
@@ -1755,8 +1784,8 @@ class TerminalSessionEngine(
             val nextTitle = bridge.nativePollTitle(handle)
             val nextPwd = bridge.nativePollPwd(handle)
             val nextClipboard = bridge.nativePollClipboard(handle)
-            val bellCount = bridge.nativeDrainBellCount(handle)
-            bridge.nativeDrainProgramStatus(handle)?.let(programStatus::apply)
+            val bellCount = drainAlerts()
+            val currentProgramStatus = drainProgramStatus()
             if (nextTitle != null) {
                 title = nextTitle
             }
@@ -1772,7 +1801,7 @@ class TerminalSessionEngine(
                     title = title,
                     pwd = pwd,
                     bellCount = bellCount,
-                    programStatus = programStatus.current,
+                    programStatus = currentProgramStatus,
                     nativeVersion = nativeVersion,
                     handle = handle,
                 )

@@ -3,6 +3,7 @@ package com.jossephus.chuchu.service.terminal
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.SystemClock
 import com.jossephus.chuchu.data.db.AppDatabase
 import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.stateIn
@@ -172,6 +174,8 @@ class TerminalSessionRepository private constructor(application: Application) {
     private var browserWatch: Pair<Long, Job>? = null
     private var mirroredGroup: MirrorKey? = null
     private val programStatusNotifier = ProgramStatusNotifier(appContext)
+    private val alertNotifier = TerminalAlertNotifier(appContext)
+    private val alertPacing = mutableMapOf<String, AlertPacing>()
     private val programStates = mutableMapOf<String, Pair<String, ProgramState>?>()
     private var visible = false
 
@@ -190,7 +194,19 @@ class TerminalSessionRepository private constructor(application: Application) {
 
     init {
         scope.launch { activeTab.collect(::followBrowserGroup) }
-        scope.launch { _activeTabId.collect { id -> id?.let(programStatusNotifier::cancel) } }
+        scope.launch { _activeTabId.collect { id -> id?.let(::cancelTabNotifications) } }
+        scope.launch {
+            _tabs
+                .flatMapLatest { tabs ->
+                    val open = tabs.map { it.id }.toSet()
+                    (alertPacing.keys - open).forEach { id ->
+                        alertPacing.remove(id)
+                        alertNotifier.cancel(id)
+                    }
+                    tabs.map { tab -> tab.engine.alerts.map { alert -> tab to alert } }.merge()
+                }
+                .collect { (tab, alert) -> notifyAlert(tab, alert) }
+        }
         scope.launch {
             _tabs
                 .flatMapLatest { tabs ->
@@ -236,14 +252,14 @@ class TerminalSessionRepository private constructor(application: Application) {
 
     fun attachClient() {
         attachedClients += 1
-        _activeTabId.value?.let(programStatusNotifier::cancel)
+        _activeTabId.value?.let(::cancelTabNotifications)
         // Frames are dropped while nothing watches, so the screen needs one now.
         activeTab.value?.engine?.repaintNow()
     }
 
     fun setVisible(isVisible: Boolean) {
         visible = isVisible
-        if (isVisible && attachedClients > 0) _activeTabId.value?.let(programStatusNotifier::cancel)
+        if (isVisible && attachedClients > 0) _activeTabId.value?.let(::cancelTabNotifications)
     }
 
     fun showTab(id: String) {
@@ -285,6 +301,20 @@ class TerminalSessionRepository private constructor(application: Application) {
             if (visible && attachedClients > 0 && _activeTabId.value == tab.id) continue
             programStatusNotifier.notify(tab.id, tab.notificationTitle(), status)
         }
+    }
+
+    private fun cancelTabNotifications(tabId: String) {
+        programStatusNotifier.cancel(tabId)
+        alertNotifier.cancel(tabId)
+    }
+
+    /** The tab on screen shows its own alerts; only the others reach the notification shade. */
+    private fun notifyAlert(tab: TabSession, alert: TerminalAlert) {
+        if (!settingsRepository.terminalAlertNotifications.value) return
+        if (visible && attachedClients > 0 && _activeTabId.value == tab.id) return
+        val pacing = alertPacing.getOrPut(tab.id, ::AlertPacing)
+        if (!pacing.allow(alert, SystemClock.elapsedRealtime())) return
+        alertNotifier.notify(tab.id, tab.notificationTitle(), alert)
     }
 
     private fun TabSession.notificationTitle(): String {

@@ -50,6 +50,13 @@ const PROGRAM_STATUS_RECORD_SEPARATOR = 0x1e;
 const PROGRAM_STATUS_CLEAR_ALL = "clear\x1f\x1f\x1f\x1f\x1f\x1f\x1e";
 const PROGRAM_STATUS_PROMPT = "prompt\x1f\x1f\x1f\x1f\x1f\x1f\x1e";
 const MAX_OSC7_PWD_BYTES = 4096;
+// OSC 9 / OSC 777 desktop notifications wait here until the host drains them. The caps keep a
+// program that floods notifications from growing memory while no one drains (screen off).
+const MAX_NOTIFICATION_TITLE_BYTES = 256;
+const MAX_NOTIFICATION_BODY_BYTES = 2048;
+const MAX_PENDING_NOTIFICATION_BYTES = 16 * 1024;
+const NOTIFICATION_FIELD_SEPARATOR: u8 = 0x1f;
+const NOTIFICATION_RECORD_SEPARATOR: u8 = 0x1e;
 const KITTY_IMAGE_STORAGE_LIMIT = 64 * 1024 * 1024;
 const MAX_SNAPSHOT_CONTINUATION_BYTES = 1024 * 1024;
 // Kitty Unicode graphics placeholder (U+10EEEE). These cells only mark where an
@@ -142,6 +149,8 @@ const ChuchuTerminal = struct {
     clipboard_dirty: bool = false,
     bell_count: u32 = 0,
     program_status_reports: std.ArrayList(u8) = .empty,
+    // Queued desktop notifications: title 0x1f body 0x1e, one record each.
+    desktop_notifications: std.ArrayList(u8) = .empty,
     snapshot_buffer: std.ArrayList(u8) = .empty,
     snapshot_extras_scratch: std.ArrayList(u32) = .empty,
     image_snapshot_buffer: std.ArrayList(u8) = .empty,
@@ -174,6 +183,9 @@ const ChuchuStreamHandler = struct {
         }
         if (action == .report_pwd) {
             self.reportPwd(value.url);
+        }
+        if (action == .show_desktop_notification) {
+            queueDesktopNotification(self.owner, value.title, value.body);
         }
         self.inner.vt(action, value);
     }
@@ -429,6 +441,35 @@ fn chuchuSemanticPrompt(handler: *ghostty.TerminalStream.Handler, event: ghostty
     queueProgramStatus(terminalFromHandler(handler), PROGRAM_STATUS_PROMPT);
 }
 
+fn queueDesktopNotification(terminal: *ChuchuTerminal, title: []const u8, body: []const u8) void {
+    const title_part = utf8Prefix(title, MAX_NOTIFICATION_TITLE_BYTES);
+    const body_part = utf8Prefix(body, MAX_NOTIFICATION_BODY_BYTES);
+    if (title_part.len == 0 and body_part.len == 0) return;
+    const queue = &terminal.desktop_notifications;
+    const record_len = title_part.len + body_part.len + 2;
+    // Newest are dropped, not oldest: the first notification of a burst is usually the one
+    // that says what happened.
+    if (queue.items.len + record_len > MAX_PENDING_NOTIFICATION_BYTES) return;
+    queue.ensureUnusedCapacity(allocator, record_len) catch return;
+    appendNotificationField(queue, title_part);
+    queue.appendAssumeCapacity(NOTIFICATION_FIELD_SEPARATOR);
+    appendNotificationField(queue, body_part);
+    queue.appendAssumeCapacity(NOTIFICATION_RECORD_SEPARATOR);
+}
+
+/// Control bytes would collide with the record separators, so they become spaces.
+fn appendNotificationField(queue: *std.ArrayList(u8), text: []const u8) void {
+    for (text) |byte| queue.appendAssumeCapacity(if (byte < 0x20 or byte == 0x7f) ' ' else byte);
+}
+
+/// Cuts at most max bytes without splitting a UTF-8 sequence.
+fn utf8Prefix(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    while (end > 0 and (text[end] & 0xc0) == 0x80) end -= 1;
+    return text[0..end];
+}
+
 fn queueProgramStatus(terminal: *ChuchuTerminal, line: []const u8) void {
     const reports = &terminal.program_status_reports;
     if (reports.items.len + line.len > MAX_PROGRAM_STATUS_BYTES) {
@@ -631,6 +672,7 @@ export fn chuchu_destroy_terminal(handle: c.jlong) callconv(.c) void {
     terminal.image_snapshot_buffer.deinit(allocator);
     terminal.pty_write_buffer.deinit(allocator);
     terminal.program_status_reports.deinit(allocator);
+    terminal.desktop_notifications.deinit(allocator);
     if (terminal.title) |buf| allocator.free(buf);
     if (terminal.pwd) |buf| allocator.free(buf);
     if (terminal.clipboard) |buf| allocator.free(buf);
@@ -769,6 +811,15 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainPr
     if (reports.items.len == 0) return null;
     defer reports.clearRetainingCapacity();
     return jniByteArrayFromBytes(env, reports.items);
+}
+
+export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainDesktopNotifications(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jbyteArray {
+    _ = thiz;
+    const terminal = chuchuFromHandle(handle) orelse return null;
+    const queue = &terminal.desktop_notifications;
+    if (queue.items.len == 0) return null;
+    defer queue.clearRetainingCapacity();
+    return jniByteArrayFromBytes(env, queue.items);
 }
 
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeRenderHoldActive(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {

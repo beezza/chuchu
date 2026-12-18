@@ -1,5 +1,12 @@
 package com.jossephus.chuchu.ui.screens.Terminal
 
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.repeatOnLifecycle
+import com.jossephus.chuchu.service.terminal.TerminalAlert
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import android.app.Activity
 import android.view.WindowManager
 import android.widget.Toast
@@ -276,6 +283,7 @@ fun TerminalScreen(
         settingsRepo.terminalCustomKeyGroups.collectAsStateWithLifecycle()
     val settingsFontSize by settingsRepo.terminalFontSize.collectAsStateWithLifecycle()
     val keepScreenAwake by settingsRepo.keepScreenAwake.collectAsStateWithLifecycle()
+    val dimWhenIdleMinutes by settingsRepo.dimWhenIdleMinutes.collectAsStateWithLifecycle()
     val disableAutocorrect by settingsRepo.disableAutocorrect.collectAsStateWithLifecycle()
     val keepAwakeView = LocalView.current
     val sessionDrawer = rememberSessionDrawerState()
@@ -309,13 +317,66 @@ fun TerminalScreen(
             }
         }
     }
-    DisposableEffect(keepScreenAwake, keepAwakeView) {
+    val ui = remember {
+        TerminalScreenUiState(
+            settingsFontSize.coerceIn(
+                SettingsRepository.MIN_TERMINAL_FONT_SIZE,
+                SettingsRepository.MAX_TERMINAL_FONT_SIZE,
+            ),
+        )
+    }
+    // Watching mode keeps the screen on even with the setting off: that is what it is for.
+    val screenKeptOn = keepScreenAwake || ui.locked
+    DisposableEffect(screenKeptOn, keepAwakeView) {
         val window = (keepAwakeView.context as? Activity)?.window
-        if (keepScreenAwake) {
+        if (screenKeptOn) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    val dimmer = remember { IdleDimmer() }
+    val dimEnabled = screenKeptOn && dimWhenIdleMinutes > 0 && hasSnapshot
+    LaunchedEffect(dimmer, dimEnabled, dimWhenIdleMinutes) {
+        if (dimEnabled) dimmer.run(dimWhenIdleMinutes * 60_000L)
+    }
+    DimWindowEffect(dimmer.dimmed, keepAwakeView)
+    var bannerAlert by remember { mutableStateOf<TerminalAlert.Notification?>(null) }
+    val haptics = LocalHapticFeedback.current
+    // The tab on screen reports its own output and alerts here; the repository posts
+    // notifications for the others, and for this one while the app is hidden.
+    LaunchedEffect(activeTab, lifecycleOwner) {
+        val tab = activeTab ?: return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch {
+                tab.sessionState
+                    .map { it.snapshot }
+                    .distinctUntilChanged { old, new -> old === new }
+                    .drop(1)
+                    .collect { dimmer.wake() }
+            }
+            tab.engine.alerts.collect { alert ->
+                dimmer.wake()
+                if (alert is TerminalAlert.Notification) {
+                    bannerAlert = alert
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+        }
+    }
+    LaunchedEffect(bannerAlert) {
+        if (bannerAlert != null) {
+            delay(ALERT_BANNER_MS)
+            bannerAlert = null
+        }
+    }
+    LaunchedEffect(ui.locked) {
+        dimmer.wake()
+        if (ui.locked) {
+            ui.clearSelection()
+            context.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(keepAwakeView.windowToken, 0)
         }
     }
 
@@ -326,14 +387,6 @@ fun TerminalScreen(
     val ghosttyTheme =
         remember(context, resolvedThemeName) { GhosttyThemeRegistry.getTheme(context, resolvedThemeName) }
     val isDarkTheme = (ghosttyTheme?.background ?: colors.background).luminance() < 0.5f
-    val ui = remember {
-        TerminalScreenUiState(
-            settingsFontSize.coerceIn(
-                SettingsRepository.MIN_TERMINAL_FONT_SIZE,
-                SettingsRepository.MAX_TERMINAL_FONT_SIZE,
-            ),
-        )
-    }
     var showPassphrasePrompt by remember { mutableStateOf(false) }
     var passphraseInput by remember { mutableStateOf("") }
     var pendingTabSpec by remember { mutableStateOf<TabSpec?>(null) }
@@ -749,6 +802,7 @@ fun TerminalScreen(
                     modifier =
                         screenInsetsModifier
                             .fillMaxSize()
+                            .observeTouches(dimmer::wake)
                             .sessionDrawerEdgeSwipe(
                                 state = sessionDrawer,
                                 drawerWidth = drawerWidth,
@@ -868,6 +922,7 @@ fun TerminalScreen(
             .filter { it }
             .collect { vm.refreshDrawerServerSessions() }
     }
+    val lockLabel = stringResource(R.string.terminal_lock_action)
     if (drawerTab != null) {
         val drawerSessions =
             remember(tabs, drawerTab.spec.sessionKey) {
@@ -909,12 +964,26 @@ fun TerminalScreen(
                             }
                         }
                     )
+                    add(SessionDrawerAction(lockLabel) { ui.locked = true })
                     add(SessionDrawerAction("settings", onOpenSettings))
                     add(SessionDrawerAction("hosts", onBack))
                 },
         )
     }
+
+    // Drawn over the drawer so nothing underneath takes touches while watching.
+    if (ui.locked) {
+        TerminalLockOverlay(onUnlock = { ui.locked = false }, onTouch = dimmer::wake)
+    }
+    if (dimmer.dimmed) {
+        TerminalDimOverlay(onWake = dimmer::wake)
+    }
+    bannerAlert?.let { alert -> TerminalAlertBanner(alert, onDismiss = { bannerAlert = null }) }
 }
+
+/** How long an OSC 9/777 notification from the tab on screen stays up. */
+private const val ALERT_BANNER_MS = 8_000L
+
 @Composable
 internal fun TmuxManagerEntry(spec: TabSpec?, onOpen: () -> Unit) {
     if (spec?.multiplexer != MultiplexerType.Tmux || !spec.usesRuntimeMultiplexer) return

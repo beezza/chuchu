@@ -19,6 +19,8 @@ internal class TerminalScreenUiState(initialFontSizeSp: Float) {
     var localShellFilesMessage by mutableStateOf<String?>(null)
     var terminalFontSizeSp by mutableStateOf(initialFontSizeSp)
     var fabFilteredActions by mutableStateOf<List<TerminalCustomAction>?>(null)
+    /** Watching mode: touches are ignored and the screen stays on until a long-press unlocks. */
+    var locked by mutableStateOf(false)
 
     fun clearSelection() {
         selection = null

@@ -79,6 +79,16 @@ class SettingsRepository(context: Context) {
     private val _keepScreenAwake = MutableStateFlow(prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, false))
     val keepScreenAwake: StateFlow<Boolean> = _keepScreenAwake.asStateFlow()
 
+    private val _terminalAlertNotifications =
+        MutableStateFlow(prefs.getBoolean(KEY_TERMINAL_ALERT_NOTIFICATIONS, true))
+    /** Bells and OSC 9/777 notifications from tabs not on screen become system notifications. */
+    val terminalAlertNotifications: StateFlow<Boolean> = _terminalAlertNotifications.asStateFlow()
+
+    private val _dimWhenIdleMinutes =
+        MutableStateFlow(normalizeDimMinutes(prefs.getInt(KEY_DIM_WHEN_IDLE_MINUTES, 0)))
+    /** Minutes without output before a kept-awake terminal dims; 0 turns dimming off. */
+    val dimWhenIdleMinutes: StateFlow<Int> = _dimWhenIdleMinutes.asStateFlow()
+
     private val _hideStatusBar = MutableStateFlow(prefs.getBoolean(KEY_HIDE_STATUS_BAR, false))
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
 
@@ -229,6 +239,19 @@ class SettingsRepository(context: Context) {
         _keepScreenAwake.value = enabled
     }
 
+    fun setTerminalAlertNotifications(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_TERMINAL_ALERT_NOTIFICATIONS, enabled).apply()
+        _terminalAlertNotifications.value = enabled
+    }
+
+    fun setDimWhenIdleMinutes(minutes: Int) {
+        val normalized = normalizeDimMinutes(minutes)
+        prefs.edit().putInt(KEY_DIM_WHEN_IDLE_MINUTES, normalized).apply()
+        _dimWhenIdleMinutes.value = normalized
+    }
+
+    private fun normalizeDimMinutes(minutes: Int): Int = if (minutes in DIM_WHEN_IDLE_CHOICES) minutes else 0
+
     fun setHideStatusBar(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_HIDE_STATUS_BAR, enabled).apply()
         _hideStatusBar.value = enabled
@@ -315,6 +338,10 @@ class SettingsRepository(context: Context) {
         private const val KEY_LOCAL_SHELL_ENABLED = "local_shell_enabled"
         private const val KEY_INSTALL_TERMINFO_ON_SERVERS = "install_terminfo_on_servers"
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+        private const val KEY_TERMINAL_ALERT_NOTIFICATIONS = "terminal_alert_notifications"
+        private const val KEY_DIM_WHEN_IDLE_MINUTES = "dim_when_idle_minutes"
+        /** Offered idle times before dimming, in minutes; 0 is off. */
+        val DIM_WHEN_IDLE_CHOICES = listOf(0, 1, 5, 15)
         private const val KEY_HIDE_STATUS_BAR = "terminal_hide_status_bar"
         private const val KEY_HIDE_SCREEN_CONTENTS = "hide_screen_contents"
         private const val KEY_REMOTE_CLIPBOARD_WRITE_ENABLED = "remote_clipboard_write_enabled"

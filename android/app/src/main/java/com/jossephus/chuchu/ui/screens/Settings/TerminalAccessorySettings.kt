@@ -630,6 +630,8 @@ internal fun TerminalSettings(
             }
         }
 
+        WatchingSettings()
+
         ChuCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
