@@ -4,4 +4,5 @@
     <exclude domain="database" path="." />
     <exclude domain="sharedpref" path="." />
     <exclude domain="file" path="fonts/" />
+    <exclude domain="file" path="linux/" />
 </full-backup-content>

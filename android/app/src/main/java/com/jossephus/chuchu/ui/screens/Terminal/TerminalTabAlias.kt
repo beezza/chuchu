@@ -1,5 +1,6 @@
 package com.jossephus.chuchu.ui.screens.Terminal
 
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.service.terminal.TabSession
 import kotlin.math.abs
@@ -14,7 +15,11 @@ internal fun terminalTabDisplayLabel(tab: TabSession): String =
 @Composable
 internal fun terminalTabEndpointLabel(tab: TabSession): String =
     if (tab.spec.transport == Transport.LocalShell) {
-        stringResource(R.string.terminal_endpoint_local_shell)
+        if (tab.spec.localEnvironment == LocalEnvironment.Linux) {
+            stringResource(R.string.terminal_endpoint_linux)
+        } else {
+            stringResource(R.string.terminal_endpoint_local_shell)
+        }
     } else {
         tab.spec.transport.endpoint(tab.spec.username, tab.spec.host, tab.spec.port)
     }

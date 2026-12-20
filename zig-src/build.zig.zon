@@ -14,6 +14,9 @@
         .libssh2 = .{
             .path = "src/vendor/libssh2",
         },
+        .proot = .{
+            .path = "src/vendor/proot",
+        },
         .mosh = .{
             .url = "git+https://github.com/jossephus/zig-mosh-client#02843a7d3533c3e627d93522796c70e3057e3141",
             .hash = "mosh-0.0.0-H8gO1iYcAgAxeUCk65L-W7RC7USGLGpUz1eOSCecJfg3",

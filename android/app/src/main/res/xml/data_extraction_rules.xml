@@ -5,11 +5,13 @@
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="fonts/" />
+        <exclude domain="file" path="linux/" />
     </cloud-backup>
     <device-transfer>
         <!-- Device-to-device transfer must not move plaintext local secrets outside the encrypted export flow. -->
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="fonts/" />
+        <exclude domain="file" path="linux/" />
     </device-transfer>
 </data-extraction-rules>

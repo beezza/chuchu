@@ -84,6 +84,23 @@
     <string name="server_list_empty_hint">add your first host to connect quickly.</string>
     <string name="server_list_local_shell">local shell</string>
     <string name="server_list_local_shell_subtitle">&gt; this device · app sandbox</string>
+    <string name="server_list_linux">linux</string>
+    <string name="badge_ubuntu" translatable="false">ubuntu</string>
+    <string name="linux_action_install">install</string>
+    <string name="linux_action_cancel">cancel</string>
+    <string name="linux_action_remove">remove</string>
+    <string name="linux_install_title">install %1$s?</string>
+    <string name="linux_install_body">Downloads %1$d MB from cdimage.ubuntu.com, checks it against a pinned SHA-256 and unpacks about 100 MB in the app\'s storage. Packages you add with apt take more.</string>
+    <string name="linux_install_note">It runs through PRoot: you are root inside it, but it stays in the app sandbox. No systemd, no kernel modules, and programs run somewhat slower than natively.</string>
+    <string name="linux_remove_title">remove the linux environment?</string>
+    <string name="linux_remove_body">Deletes it and everything installed or saved inside it.</string>
+    <string name="linux_status_not_installed">&gt; %1$s · %2$d MB download</string>
+    <string name="linux_status_installed">&gt; %1$s · apt · root in the app sandbox</string>
+    <string name="linux_status_downloading">&gt; downloading %1$d%% of %2$d MB</string>
+    <string name="linux_status_extracting">&gt; unpacking %1$d%%</string>
+    <string name="linux_status_configuring">&gt; setting up…</string>
+    <string name="linux_status_failed">install failed: %1$s</string>
+    <string name="linux_status_removing">&gt; removing…</string>
     <string name="server_list_cd_open_local_shell">Open local shell</string>
     <string name="server_list_swipe_disconnect">[disconnect]</string>
     <string name="server_list_cd_connect_to">Connect to %1$s</string>
@@ -348,6 +365,7 @@
     <string name="terminal_reconnecting">Reconnecting</string>
     <string name="terminal_reconnecting_attempt">Reconnecting (%1$d)</string>
     <string name="terminal_endpoint_local_shell">this device · app sandbox</string>
+    <string name="terminal_endpoint_linux">this device · linux (proot)</string>
     <string name="terminal_error_mosh_unsupported">%1$s is not supported for Mosh connections</string>
     <string name="terminal_error_multiplexer_unsupported">%1$s is not supported yet</string>
     <string name="terminal_error_session_gone">Terminal session is no longer available</string>

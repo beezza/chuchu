@@ -184,6 +184,15 @@ class TerminalSessionEngine(
 
     /** Bells and desktop notifications, including those from while no screen was attached. */
     val alerts: SharedFlow<TerminalAlert> = _alerts.asSharedFlow()
+    private val _closeRequests =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Emits when the local shell has ended and its tab should close (see [localShellExit]). */
+    val closeRequests: SharedFlow<Unit> = _closeRequests.asSharedFlow()
+
+    /** Set once the local shell has ended with a notice on screen; input then only closes the tab. */
+    @Volatile private var localShellEnded = false
+    @Volatile private var localShellExitStatus: Int? = null
     private var images: List<ImagePlacement> = emptyList()
     private var pendingColorScheme: Int? = null
     private var pendingDefaultColors: DefaultColors? = null
@@ -935,8 +944,23 @@ class TerminalSessionEngine(
                         if (!disconnectRequested && !failed) {
                             programStatus.clear()
                             clearProgress()
-                            _state.value =
-                                _state.value.copy(status = SessionStatus.Disconnected, programStatus = null, progress = null)
+                            when (val exit = localShellExit(localShellExitStatus)) {
+                                LocalShellExit.CloseTab -> {
+                                    _state.value =
+                                        _state.value.copy(
+                                            status = SessionStatus.Disconnected,
+                                            programStatus = null,
+                                            progress = null,
+                                        )
+                                    _closeRequests.tryEmit(Unit)
+                                }
+                                // Stays Connected so the last output and the notice remain on screen.
+                                is LocalShellExit.AwaitEnter -> {
+                                    localShellEnded = true
+                                    feedRemoteChunk(exit.notice.toByteArray(Charsets.UTF_8))
+                                    _state.value = _state.value.copy(programStatus = null, progress = null)
+                                }
+                            }
                         }
                     }
                     ReadLoopExitAction.RequireManualReconnect -> {
@@ -980,6 +1004,8 @@ class TerminalSessionEngine(
         while (currentCoroutineContext().isActive) {
             val chunk = localShellService.read(buf.size)
             if (chunk == null) {
+                // The PTY closes a moment before the shell is reaped.
+                localShellExitStatus = localShellService.waitExit(EXIT_WAIT_MS)
                 break
             }
             if (chunk.isEmpty()) {
@@ -1179,6 +1205,8 @@ class TerminalSessionEngine(
         )
 
     private fun establishLocalShellConnection() {
+        localShellEnded = false
+        localShellExitStatus = null
         localShellService.start(cols, rows, screenWidth, screenHeight)
     }
 
@@ -1563,7 +1591,12 @@ class TerminalSessionEngine(
         traceSection("term.write") {
             when (lastConnectionParams?.transport) {
                 Transport.Mosh -> moshService.sendInput(data)
-                Transport.LocalShell -> localShellService.write(data)
+                Transport.LocalShell ->
+                    if (localShellEnded) {
+                        if (closesEndedShell(data)) _closeRequests.tryEmit(Unit)
+                    } else {
+                        localShellService.write(data)
+                    }
                 Transport.Plugin -> pluginConnection?.write(data)
                 else -> nativeSsh.write(data)
             }
@@ -1645,6 +1678,9 @@ class TerminalSessionEngine(
     }
 
     private companion object {
+        // A shell is normally reaped within milliseconds of its PTY closing; the cap
+        // only matters when a background job keeps the PTY open after the shell exits.
+        private const val EXIT_WAIT_MS = 500
         // TERM chosen per user@host:port; see remoteTerm.
         private val remoteTerms = ConcurrentHashMap<String, String>()
         // Per exec. A healthy server answers in well under a second; this only caps

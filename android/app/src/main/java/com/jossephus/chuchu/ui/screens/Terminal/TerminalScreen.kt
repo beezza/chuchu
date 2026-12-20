@@ -68,6 +68,7 @@ import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.R
 import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.HostProfile
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.service.terminal.SessionStatus
@@ -230,6 +231,8 @@ fun TerminalScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     openLocalShell: Boolean = false,
+    /** Which local tab [openLocalShell] opens or returns to. */
+    localEnvironment: LocalEnvironment = LocalEnvironment.Android,
     openTarget: String? = null,
     createTarget: Boolean = false,
 ) {
@@ -240,11 +243,9 @@ fun TerminalScreen(
     val activeTabId by vm.activeTabId.collectAsStateWithLifecycle()
     val activeTab by vm.activeTab.collectAsStateWithLifecycle()
     val activeTabForHost =
-        remember(activeTab, hostId, openLocalShell) {
+        remember(activeTab, hostId, openLocalShell, localEnvironment) {
             if (openLocalShell) {
-                activeTab?.takeIf {
-                    it.spec.hostId == null && it.spec.transport == Transport.LocalShell
-                }
+                activeTab?.takeIf { it.spec.isLocal(localEnvironment) }
             } else {
                 activeTab?.takeIf { it.spec.hostId == hostId }
             }
@@ -396,7 +397,7 @@ fun TerminalScreen(
     var passphraseInput by remember { mutableStateOf("") }
     var pendingTabSpec by remember { mutableStateOf<TabSpec?>(null) }
     var passphraseFromPicker by remember { mutableStateOf(false) }
-    var hasSeenTabsForHost by remember(hostId, openLocalShell) { mutableStateOf(false) }
+    var hasSeenTabsForHost by remember(hostId, openLocalShell, localEnvironment) { mutableStateOf(false) }
     LaunchedEffect(settingsFontSize) {
         ui.terminalFontSizeSp =
             settingsFontSize.coerceIn(
@@ -460,43 +461,46 @@ fun TerminalScreen(
         settingsRepo.setTerminalFontSize(ui.terminalFontSizeSp)
     }
 
-    LaunchedEffect(openLocalShell) {
+    LaunchedEffect(openLocalShell, localEnvironment) {
         if (!openLocalShell) return@LaunchedEffect
         showPassphrasePrompt = false
         passphraseInput = ""
         pendingTabSpec = null
         passphraseFromPicker = false
-        val existing = vm.selectLocalShellTab()
+        val existing = vm.selectLocalShellTab(localEnvironment)
         if (existing != null) {
             return@LaunchedEffect
         }
+        val isLinux = localEnvironment == LocalEnvironment.Linux
         vm.openTab(
             TabSpec(
                 hostId = null,
-                displayName = context.getString(R.string.server_list_local_shell),
+                displayName =
+                    context.getString(
+                        if (isLinux) R.string.server_list_linux else R.string.server_list_local_shell,
+                    ),
                 host = "localhost",
-                username = "android",
+                username = if (isLinux) "root" else "android",
                 authMethod = AuthMethod.None,
                 transport = Transport.LocalShell,
+                localEnvironment = localEnvironment,
             )
         )
     }
 
 
     val hasTabsForHost =
-        remember(tabs, hostId, openLocalShell) {
+        remember(tabs, hostId, openLocalShell, localEnvironment) {
             when {
-                openLocalShell ->
-                    tabs.any { it.spec.hostId == null && it.spec.transport == Transport.LocalShell }
+                openLocalShell -> tabs.any { it.spec.isLocal(localEnvironment) }
                 hostId != null -> tabs.any { it.spec.hostId == hostId }
                 else -> false
             }
         }
     val tabsForHost =
-        remember(tabs, hostId, openLocalShell) {
+        remember(tabs, hostId, openLocalShell, localEnvironment) {
             when {
-                openLocalShell ->
-                    tabs.filter { it.spec.hostId == null && it.spec.transport == Transport.LocalShell }
+                openLocalShell -> tabs.filter { it.spec.isLocal(localEnvironment) }
                 hostId != null -> tabs.filter { it.spec.hostId == hostId }
                 else -> emptyList()
             }
@@ -640,6 +644,10 @@ fun TerminalScreen(
             if (hasTabsForHost) {
                 hasSeenTabsForHost = true
             } else if (hasSeenTabsForHost) {
+                // The last local tab closed (its shell exited): leaving the screen does not take
+                // the IME down with the terminal, so it would stay over the host list.
+                context.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(keepAwakeView.windowToken, 0)
                 onBack()
             }
             return@LaunchedEffect

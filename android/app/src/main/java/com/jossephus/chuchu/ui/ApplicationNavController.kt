@@ -27,6 +27,7 @@ import androidx.navigation.navArgument
 import com.jossephus.chuchu.R
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.HostProfile
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.ui.screens.Settings.CustomFontActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,14 +82,15 @@ fun ApplicationNavController() {
         sessionRepository.tabShown()
         val hostId = tab.spec.hostId
         val current = navController.currentBackStackEntry
+        val localRoute = localTerminalRoute(tab.spec.localEnvironment)
         val showing =
             if (hostId == null) {
-                current?.destination?.route == "terminal/local"
+                current?.destination?.route == localRoute
             } else {
                 current?.destination?.route?.startsWith("terminal/{id}") == true && current.arguments?.getLong("id") == hostId
             }
         if (!showing) {
-            navController.navigate(if (hostId == null) "terminal/local" else "terminal/$hostId") {
+            navController.navigate(if (hostId == null) localRoute else "terminal/$hostId") {
                 popUpTo("servers")
             }
         }
@@ -129,10 +131,11 @@ fun ApplicationNavController() {
                 onSearchChange = vm::updateSearchQuery,
                 onAddServer = { navController.navigate("servers/add") },
                 localShellEnabled = localShellEnabled,
-                onOpenLocalShell = localShell@{
+                onOpenLocalShell = localShell@{ environment ->
                         if (!localShellEnabled) return@localShell
+                        val route = localTerminalRoute(environment)
                         if (!requireAuthOnConnect) {
-                            navController.navigate("terminal/local")
+                            navController.navigate(route)
                         } else {
                             requireUserVerification(
                                 context = context,
@@ -140,7 +143,7 @@ fun ApplicationNavController() {
                                 subtitle = context.getString(R.string.verification_local_shell_subtitle),
                             ) { result ->
                                 if (result == VerificationResult.Success) {
-                                    navController.navigate("terminal/local")
+                                    navController.navigate(route)
                                 }
                             }
                         }
@@ -303,24 +306,27 @@ fun ApplicationNavController() {
                 },
             )
         }
-        composable("terminal/local") {
-            val settingsRepo = SettingsRepository.getInstance(application)
-            val localShellEnabled by settingsRepo.localShellEnabled.collectAsStateWithLifecycle()
-            if (localShellEnabled) {
-                val vm: TerminalViewModel =
-                    viewModel(factory = TerminalViewModel.factory(application))
-                TerminalScreen(
-                    vm = vm,
-                    hostId = null,
-                    openLocalShell = true,
-                    onOpenSettings = { navController.navigate("settings") },
-                    onBack = { navController.popBackStack() },
-                )
-            } else {
-                LaunchedEffect(Unit) {
-                    val popped = navController.popBackStack("servers", inclusive = false)
-                    if (!popped) {
-                        navController.navigate("servers") { launchSingleTop = true }
+        for (environment in LocalEnvironment.entries) {
+            composable(localTerminalRoute(environment)) {
+                val settingsRepo = SettingsRepository.getInstance(application)
+                val localShellEnabled by settingsRepo.localShellEnabled.collectAsStateWithLifecycle()
+                if (localShellEnabled) {
+                    val vm: TerminalViewModel =
+                        viewModel(factory = TerminalViewModel.factory(application))
+                    TerminalScreen(
+                        vm = vm,
+                        hostId = null,
+                        openLocalShell = true,
+                        localEnvironment = environment,
+                        onOpenSettings = { navController.navigate("settings") },
+                        onBack = { navController.popBackStack() },
+                    )
+                } else {
+                    LaunchedEffect(Unit) {
+                        val popped = navController.popBackStack("servers", inclusive = false)
+                        if (!popped) {
+                            navController.navigate("servers") { launchSingleTop = true }
+                        }
                     }
                 }
             }
@@ -419,3 +425,10 @@ private fun ServerFormRoute(
         onAddJumpServer = { navController.navigate("servers/add-jump") },
     )
 }
+
+/** "terminal/local" predates the Linux environment; links and back stacks use it. */
+private fun localTerminalRoute(environment: LocalEnvironment): String =
+    when (environment) {
+        LocalEnvironment.Android -> "terminal/local"
+        LocalEnvironment.Linux -> "terminal/linux"
+    }

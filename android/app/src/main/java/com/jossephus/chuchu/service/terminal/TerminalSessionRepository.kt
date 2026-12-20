@@ -8,6 +8,7 @@ import com.jossephus.chuchu.data.db.AppDatabase
 import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.AuthMethod
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.PluginManager
@@ -23,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 import com.jossephus.chuchu.service.forward.LinkForwardManager
 import com.jossephus.chuchu.service.forward.LocalLinkTarget
 import com.jossephus.chuchu.service.forward.SshForwardTransport
+import com.jossephus.chuchu.service.linux.LinuxEnvironment
 import com.jossephus.chuchu.service.ssh.HostKeyCheck
 import com.jossephus.chuchu.service.ssh.HostKeyStore
 import com.jossephus.chuchu.service.ssh.NativeSshService
@@ -237,6 +239,12 @@ class TerminalSessionRepository private constructor(application: Application) {
                     tabs.map { tab -> tab.engine.alerts.map { alert -> tab to alert } }.merge()
                 }
                 .collect { (tab, alert) -> notifyAlert(tab, alert) }
+        }
+        scope.launch {
+            // A local shell that exits cleanly closes its tab, as in Termux.
+            _tabs
+                .flatMapLatest { tabs -> tabs.map { tab -> tab.engine.closeRequests.map { tab.id } }.merge() }
+                .collect(::closeTab)
         }
         scope.launch {
             _tabs
@@ -596,7 +604,7 @@ class TerminalSessionRepository private constructor(application: Application) {
             TerminalSessionEngine(
                 { text -> publishTerminalClipboard(id, text) },
                 scope,
-                newLocalShellService(),
+                newLocalShellService(spec.localEnvironment),
                 hostKeyStore,
                 tailscaleStatusChecker,
                 plugins.multiplexers,
@@ -939,8 +947,14 @@ class TerminalSessionRepository private constructor(application: Application) {
             tab.spec.sessionKey
         }
 
-    private fun newLocalShellService(): NativeLocalShellService =
-        NativeLocalShellService(appContext.filesDir, appContext.cacheDir)
+    private fun newLocalShellService(
+        environment: LocalEnvironment = LocalEnvironment.Android,
+    ): NativeLocalShellService =
+        when (environment) {
+            LocalEnvironment.Android -> NativeLocalShellService(appContext.filesDir, appContext.cacheDir)
+            LocalEnvironment.Linux ->
+                NativeLocalShellService(launch = LinuxEnvironment.getInstance(appContext)::shellLaunch)
+        }
 
     private fun activeSftpEngine(): TerminalSessionEngine? =
         activeTab.value?.takeIf { it.spec.transport.supportsSftp }?.engine

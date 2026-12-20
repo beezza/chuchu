@@ -21,16 +21,16 @@ class NativeLocalShellBridge {
 
     external fun nativeDestroySession(handle: Long)
 
+    /** Execs argv[0] on a new PTY with exactly [env] as its environment. */
     external fun nativeStart(
         handle: Long,
-        command: String,
-        homeDir: String,
-        tempDir: String,
+        argv: Array<String>,
+        env: Array<String>,
+        cwd: String,
         cols: Int,
         rows: Int,
         widthPx: Int,
         heightPx: Int,
-        term: String,
     ): Boolean
 
     external fun nativeRead(handle: Long, maxBytes: Int): ByteArray?
@@ -46,4 +46,7 @@ class NativeLocalShellBridge {
     ): Boolean
 
     external fun nativeGetLastError(handle: Long): String?
+
+    /** The shell's exit status (code, or 128 + signal), or -1 if it has not exited within [timeoutMs]. */
+    external fun nativeWaitExit(handle: Long, timeoutMs: Int): Int
 }

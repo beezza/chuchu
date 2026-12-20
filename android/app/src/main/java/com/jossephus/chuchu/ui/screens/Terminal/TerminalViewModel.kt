@@ -11,6 +11,7 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.data.repository.SshKeyRepository
 import com.jossephus.chuchu.model.HostProfile
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.PluginManager
@@ -260,11 +261,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         return existing
     }
 
-    fun selectLocalShellTab(): TabSession? {
-        val existing =
-            sessionRepository.tabs.value.filter {
-                it.spec.hostId == null && it.spec.transport == Transport.LocalShell
-            }
+    fun selectLocalShellTab(environment: LocalEnvironment): TabSession? {
+        val existing = sessionRepository.tabs.value.filter { it.spec.isLocal(environment) }
         if (existing.isEmpty()) return null
         val activeId = sessionRepository.activeTabId.value
         val target = existing.firstOrNull { it.id == activeId } ?: existing.last()

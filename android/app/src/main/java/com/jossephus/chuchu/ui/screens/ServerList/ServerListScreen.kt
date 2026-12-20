@@ -54,10 +54,12 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import com.jossephus.chuchu.R
 import com.jossephus.chuchu.model.HostProfile
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.PluginManager
 import com.jossephus.chuchu.ui.screens.SessionBrowser.SessionPickerStyle
 import com.jossephus.chuchu.ui.screens.SessionBrowser.opensSessionBrowser
+import com.jossephus.chuchu.service.linux.LinuxEnvironment
 import com.jossephus.chuchu.service.terminal.TerminalSessionRepository
 import com.jossephus.chuchu.service.terminal.PortForwardStatus
 import com.jossephus.chuchu.model.label
@@ -78,7 +80,7 @@ fun ServerListScreen(
     onSearchChange: (String) -> Unit,
     onAddServer: () -> Unit,
     localShellEnabled: Boolean,
-    onOpenLocalShell: () -> Unit,
+    onOpenLocalShell: (LocalEnvironment) -> Unit,
     onEditServer: (Long) -> Unit,
     onCopyServer: (Long) -> Unit,
     onConnectServer: (Long) -> Unit,
@@ -96,13 +98,16 @@ fun ServerListScreen(
     val connectedHostIds by sessionRepo.connectedHostIds.collectAsStateWithLifecycle()
     val portForwardStatus by sessionRepo.portForwardStatus.collectAsStateWithLifecycle()
     val openTabs by sessionRepo.tabs.collectAsStateWithLifecycle()
-    val hasOpenLocalShell = openTabs.any { it.spec.transport == Transport.LocalShell }
+    val hasOpenLocalShell = openTabs.any { it.spec.isLocal(LocalEnvironment.Android) }
+    val hasOpenLinux = openTabs.any { it.spec.isLocal(LocalEnvironment.Linux) }
+    val linux = remember(application) { LinuxEnvironment.getInstance(application) }
+    val linuxState by linux.state.collectAsStateWithLifecycle()
 
     var selectedHostId by remember { mutableStateOf<Long?>(null) }
     var pendingDisconnectHostId by remember { mutableStateOf<Long?>(null) }
     var pendingConnectHostId by remember { mutableStateOf<Long?>(null) }
     var pendingOpenSessions by remember { mutableStateOf(false) }
-    var pendingLocalShell by remember { mutableStateOf(false) }
+    var pendingLocalShell by remember { mutableStateOf<LocalEnvironment?>(null) }
     var isSearchVisible by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -111,10 +116,10 @@ fun ServerListScreen(
         val openLocalShell = pendingLocalShell
         val openSessions = pendingOpenSessions
         pendingConnectHostId = null
-        pendingLocalShell = false
+        pendingLocalShell = null
         pendingOpenSessions = false
         when {
-            openLocalShell -> onOpenLocalShell()
+            openLocalShell != null -> onOpenLocalShell(openLocalShell)
             hostId != null && openSessions -> onOpenServerSessions(hostId)
             hostId != null -> onConnectServer(hostId)
         }
@@ -133,12 +138,12 @@ fun ServerListScreen(
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
 
-    fun openLocalShellWithPermission() {
+    fun openLocalShellWithPermission(environment: LocalEnvironment) {
         if (needsNotificationPermission()) {
-            pendingLocalShell = true
+            pendingLocalShell = environment
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            onOpenLocalShell()
+            onOpenLocalShell(environment)
         }
     }
 
@@ -217,8 +222,20 @@ fun ServerListScreen(
                     item(key = "local-shell") {
                         LocalShellCard(
                             isOpen = hasOpenLocalShell,
-                            onOpen = { openLocalShellWithPermission() },
+                            onOpen = { openLocalShellWithPermission(LocalEnvironment.Android) },
                         )
+                    }
+                    if (linuxState != LinuxEnvironment.State.Unsupported) {
+                        item(key = "linux") {
+                            LinuxEnvironmentCard(
+                                state = linuxState,
+                                isOpen = hasOpenLinux,
+                                onInstall = linux::install,
+                                onCancelInstall = linux::cancelInstall,
+                                onOpen = { openLocalShellWithPermission(LocalEnvironment.Linux) },
+                                onRemove = linux::remove,
+                            )
+                        }
                     }
                 }
                 if (hosts.isEmpty()) {

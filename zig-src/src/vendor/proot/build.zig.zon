@@ -1,0 +1,24 @@
+.{
+    .name = .proot,
+    .version = "5.1.107",
+    .fingerprint = 0x840319556e4a1e7,
+    .dependencies = .{
+        // Termux's fork: it carries the Android fixes (link2symlink, ashmem memfd,
+        // sysvipc, 39-bit address-space loader placement) that upstream PRoot lacks.
+        .proot_upstream = .{
+            .url = "git+https://github.com/termux/proot#313522956f1b189a231ae26e06b345c323eb8f44",
+            .hash = "N-V-__8AAANNGwA8tCcS8OMzSzZ49UOyfCjELrmuxKNiYA5d",
+        },
+        .talloc_upstream = .{
+            .url = "https://www.samba.org/ftp/talloc/talloc-2.4.4.tar.gz",
+            .hash = "N-V-__8AAHBpJwCrHlpGYHbQ7alhdJl1_v_h66WPDINZb2G0",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "talloc_config.h",
+        "talloc_compat.c",
+        "loader_info.zig",
+    },
+}

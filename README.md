@@ -79,6 +79,42 @@ the server disallows forwarding (`AllowTcpForwarding no`), a message says so.
 The tunnel stays up while a tab for that host is open and stops when the last
 one closes. Local shell tabs open such links directly.
 
+### Linux environment
+
+The host list has a **linux** card next to the Android **local shell**. The
+first **install** downloads Ubuntu Base 24.04 LTS (about 30 MB) from
+`cdimage.ubuntu.com`, checks it against a SHA-256 pinned in the app and unpacks
+it into the app's private storage (about 100 MB). **open** gives a bash login
+shell as root with `apt`, so you can install compilers, Python, git, editors or
+run a local web server; `http://localhost:...` links open in the phone's
+browser. **remove** deletes the environment and everything installed in it.
+
+As in Termux, a shell that exits cleanly (`exit`, Ctrl+D) closes its tab; this
+applies to the Android local shell too. When it ends with a non-zero status or
+is killed, the tab stays with its output and `[process completed (code N) -
+press Enter to close]`.
+
+It runs through [PRoot](https://github.com/termux/proot) (the Termux fork),
+which emulates root and `chroot` with ptrace inside the normal app sandbox; no
+root, Termux or extra app is needed. Limitations follow from that:
+
+- no systemd or other init system, no kernel modules, no mounts, no real root
+  powers outside the environment; services have to be started by hand
+- system calls are traced, so programs run somewhat slower than natively
+  (most noticeably package installs and builds with many small processes)
+- `TERM` is `xterm-ghostty` (its terminfo is compiled in at install); install
+  `tzdata` once for the phone's time zone to apply in new shells
+- on Android 12 and later the system may kill background programs when an app
+  starts many child processes ("phantom process" limit). Long builds are safer
+  with the app in front. On Android 12L and later `adb shell settings put
+  global settings_enable_monitor_phantom_procs false` lifts the limit (on 14+
+  also "Disable child process restrictions" in developer options)
+- the environment is excluded from cloud backup and device transfer
+
+PRoot is GPL-2.0 and is shipped as `libproot.so` / `libproot-loader.so`; it is
+built from source at the commit pinned in `zig-src/src/vendor/proot/build.zig.zon`
+(with talloc, LGPL-3.0, from samba.org).
+
 ## Status
 
 Chuchu is in active development. I am daily driving it and improving any issues i found in the way. Join the journey and report any bugs you find. And I welcome any contributions.

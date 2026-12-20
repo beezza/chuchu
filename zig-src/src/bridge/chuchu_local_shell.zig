@@ -14,22 +14,36 @@ const close_wait_us = 10_000;
 const NativeLocalShellSession = struct {
     master_fd: c_int = -1,
     child_pid: c.pid_t = -1,
+    /// Shell-style status of the reaped child: the exit code, or 128 + signal.
+    /// Null until waitpid has collected it.
+    exit_status: ?c_int = null,
     last_error: std.ArrayList(u8) = .empty,
 };
 
+/// What to exec on the PTY. The Kotlin side builds argv and the whole environment:
+/// the Android shell and the PRoot-hosted Linux environment need different ones.
 const LocalShellArgs = struct {
-    command: [:0]u8,
-    home_dir: [:0]u8,
-    temp_dir: [:0]u8,
-    term: [:0]u8,
+    /// argv[0] is also the executable path.
+    argv: [:null]?[*:0]u8,
+    envp: [:null]?[*:0]u8,
+    cwd: [:0]u8,
 
     fn deinit(self: LocalShellArgs) void {
-        allocator.free(self.command);
-        allocator.free(self.home_dir);
-        allocator.free(self.temp_dir);
-        allocator.free(self.term);
+        freeCStringArray(self.argv);
+        freeCStringArray(self.envp);
+        allocator.free(self.cwd);
     }
 };
+
+/// Upper bound on argv/env entries accepted from Kotlin; a real launch uses < 64.
+const max_exec_strings = 1024;
+
+fn freeCStringArray(items: [:null]?[*:0]u8) void {
+    for (items) |item| {
+        if (item) |ptr| allocator.free(std.mem.span(ptr));
+    }
+    allocator.free(items);
+}
 
 const SpawnedPty = struct {
     master_fd: c_int,
@@ -141,7 +155,17 @@ fn reapChild(session: *NativeLocalShellSession) void {
     const rc = c.waitpid(session.child_pid, &status, c.WNOHANG);
     if (rc == session.child_pid) {
         session.child_pid = -1;
+        session.exit_status = shellExitStatus(status);
     }
+}
+
+/// Decodes a wait status the way a shell reports `$?`. The W* macros do not
+/// translate to Zig, so the Linux encoding is spelled out: the low 7 bits hold
+/// the terminating signal (0 for a normal exit), bits 8-15 the exit code.
+fn shellExitStatus(status: c_int) c_int {
+    const signal = status & 0x7f;
+    if (signal == 0) return (status >> 8) & 0xff;
+    return 128 + signal;
 }
 
 fn terminateChild(session: *NativeLocalShellSession) void {
@@ -202,10 +226,7 @@ fn openPty(session: *NativeLocalShellSession, slave_name: *[128]u8) ?c_int {
 fn childExec(
     master_fd: c_int,
     slave_name: [*:0]const u8,
-    command: [*:0]const u8,
-    home_dir: [*:0]const u8,
-    term: [*:0]const u8,
-    temp_dir: [*:0]const u8,
+    args: LocalShellArgs,
     cols: c.jint,
     rows: c.jint,
     width_px: c.jint,
@@ -221,25 +242,15 @@ fn childExec(
     if (c.ioctl(slave_fd, c.TIOCSCTTY, @as(c_int, 0)) != 0) c._exit(123);
     configurePty(slave_fd);
     _ = applyWindowSize(slave_fd, cols, rows, width_px, height_px);
-    if (c.chdir(home_dir) != 0) c._exit(125);
+    if (c.chdir(args.cwd.ptr) != 0) c._exit(125);
 
     if (c.dup2(slave_fd, 0) < 0) c._exit(122);
     if (c.dup2(slave_fd, 1) < 0) c._exit(121);
     if (c.dup2(slave_fd, 2) < 0) c._exit(120);
     if (slave_fd > 2) _ = c.close(slave_fd);
 
-    _ = c.clearenv();
-    _ = c.setenv("TERM", term, 1);
-    _ = c.setenv("COLORTERM", "truecolor", 1);
-    _ = c.setenv("TERM_PROGRAM", "ghostty", 1);
-    _ = c.setenv("TERM_PROGRAM_VERSION", "1", 1);
-    _ = c.setenv("HOME", home_dir, 1);
-    _ = c.setenv("TMPDIR", temp_dir, 1);
-    _ = c.setenv("SHELL", command, 1);
-    _ = c.setenv("PATH", "/system/bin:/system/xbin:/vendor/bin:/product/bin:/apex/com.android.runtime/bin", 1);
-
-    const argv = [_:null][*c]const u8{command};
-    _ = c.execv(command, @ptrCast(@constCast(&argv)));
+    const path = args.argv[0] orelse c._exit(127);
+    _ = c.execve(path, @ptrCast(args.argv.ptr), @ptrCast(args.envp.ptr));
     c._exit(127);
 }
 
@@ -261,79 +272,76 @@ export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nati
 fn jniParseLocalShellArgs(
     env: *c.JNIEnv,
     session: *NativeLocalShellSession,
-    command_jstring: c.jstring,
-    home_dir_jstring: c.jstring,
-    temp_dir_jstring: c.jstring,
-    term_jstring: c.jstring,
+    argv_array: c.jobjectArray,
+    env_array: c.jobjectArray,
+    cwd_jstring: c.jstring,
 ) !LocalShellArgs {
-    const command_slice = jniDupString(env, command_jstring) orelse {
+    const argv = try jniStringArray(env, session, argv_array, "argv");
+    errdefer freeCStringArray(argv);
+    if (argv.len == 0) {
         setError(session, "Missing local shell command", .{});
         return error.InvalidArgs;
-    };
-    defer allocator.free(command_slice);
-
-    const command = dupSentinel(command_slice) orelse {
-        setError(session, "Local shell command allocation failed", .{});
-        return error.OutOfMemory;
-    };
-    errdefer allocator.free(command);
-
-    if (c.access(command.ptr, c.X_OK) != 0) {
+    }
+    if (c.access(argv[0].?, c.X_OK) != 0) {
         setErrnoError(session, "local shell command is not executable");
         return error.InvalidArgs;
     }
 
-    const home_dir = try jniParseRequiredPath(env, session, home_dir_jstring, "home directory");
-    errdefer allocator.free(home_dir);
-    const temp_dir = try jniParseRequiredPath(env, session, temp_dir_jstring, "temp directory");
-    errdefer allocator.free(temp_dir);
-    const term = try jniParseTerm(env, session, term_jstring);
-    errdefer allocator.free(term);
+    const envp = try jniStringArray(env, session, env_array, "environment");
+    errdefer freeCStringArray(envp);
 
-    return .{
-        .command = command,
-        .home_dir = home_dir,
-        .temp_dir = temp_dir,
-        .term = term,
-    };
-}
-
-fn jniParseRequiredPath(
-    env: *c.JNIEnv,
-    session: *NativeLocalShellSession,
-    value_jstring: c.jstring,
-    label: []const u8,
-) ![:0]u8 {
-    const value_slice = jniDupString(env, value_jstring) orelse {
-        setError(session, "Missing local shell {s}", .{label});
+    const cwd_slice = jniDupString(env, cwd_jstring) orelse {
+        setError(session, "Missing local shell working directory", .{});
         return error.InvalidArgs;
     };
-    defer allocator.free(value_slice);
+    defer allocator.free(cwd_slice);
+    const cwd = dupSentinel(cwd_slice) orelse {
+        setError(session, "Local shell working directory allocation failed", .{});
+        return error.OutOfMemory;
+    };
 
-    return dupSentinel(value_slice) orelse {
+    return .{ .argv = argv, .envp = envp, .cwd = cwd };
+}
+
+/// Copies a Java String[] into a null-terminated C string array for execve.
+fn jniStringArray(
+    env: *c.JNIEnv,
+    session: *NativeLocalShellSession,
+    array: c.jobjectArray,
+    label: []const u8,
+) ![:null]?[*:0]u8 {
+    if (array == null) {
+        setError(session, "Missing local shell {s}", .{label});
+        return error.InvalidArgs;
+    }
+    const len = env.*.*.GetArrayLength.?(env, array);
+    if (len < 0 or len > max_exec_strings) {
+        setError(session, "Local shell {s} has {} entries", .{ label, len });
+        return error.InvalidArgs;
+    }
+    const count: usize = @intCast(len);
+    const items = allocator.allocSentinel(?[*:0]u8, count, null) catch {
         setError(session, "Local shell {s} allocation failed", .{label});
         return error.OutOfMemory;
     };
-}
+    @memset(items, null);
+    errdefer freeCStringArray(items);
 
-fn jniParseTerm(
-    env: *c.JNIEnv,
-    session: *NativeLocalShellSession,
-    term_jstring: c.jstring,
-) ![:0]u8 {
-    const term_slice = jniDupString(env, term_jstring) orelse blk: {
-        const fallback = allocator.dupe(u8, "xterm-ghostty") catch {
-            setError(session, "Local shell TERM allocation failed", .{});
+    for (0..count) |index| {
+        const element = env.*.*.GetObjectArrayElement.?(env, array, @intCast(index));
+        defer if (element != null) env.*.*.DeleteLocalRef.?(env, element);
+        const slice = jniDupString(env, element) orelse {
+            setError(session, "Local shell {s}[{}] is missing", .{ label, index });
+            return error.InvalidArgs;
+        };
+        defer allocator.free(slice);
+        const owned = dupSentinel(slice) orelse {
+            setError(session, "Local shell {s} allocation failed", .{label});
             return error.OutOfMemory;
         };
-        break :blk fallback;
-    };
-    defer allocator.free(term_slice);
-
-    return dupSentinel(term_slice) orelse {
-        setError(session, "Local shell TERM allocation failed", .{});
-        return error.OutOfMemory;
-    };
+        items[index] = owned.ptr;
+    }
+    return items;
 }
 
 fn spawnLocalShellPty(
@@ -355,24 +363,13 @@ fn spawnLocalShellPty(
     }
     if (pid == 0) {
         const slave_name_z: [*:0]const u8 = @ptrCast(slave_name[0..].ptr);
-        childExec(
-            master_fd,
-            slave_name_z,
-            args.command.ptr,
-            args.home_dir.ptr,
-            args.term.ptr,
-            args.temp_dir.ptr,
-            cols,
-            rows,
-            width_px,
-            height_px,
-        );
+        childExec(master_fd, slave_name_z, args, cols, rows, width_px, height_px);
     }
 
     return .{ .master_fd = master_fd, .child_pid = pid };
 }
 
-export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nativeStart(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, command_jstring: c.jstring, home_dir_jstring: c.jstring, temp_dir_jstring: c.jstring, cols: c.jint, rows: c.jint, width_px: c.jint, height_px: c.jint, term_jstring: c.jstring) callconv(.c) c.jboolean {
+export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nativeStart(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, argv_array: c.jobjectArray, env_array: c.jobjectArray, cwd_jstring: c.jstring, cols: c.jint, rows: c.jint, width_px: c.jint, height_px: c.jint) callconv(.c) c.jboolean {
     _ = thiz;
     const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
     if (session.master_fd >= 0 or session.child_pid > 0) {
@@ -380,14 +377,7 @@ export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nati
         return c.JNI_FALSE;
     }
 
-    const args = jniParseLocalShellArgs(
-        env,
-        session,
-        command_jstring,
-        home_dir_jstring,
-        temp_dir_jstring,
-        term_jstring,
-    ) catch return c.JNI_FALSE;
+    const args = jniParseLocalShellArgs(env, session, argv_array, env_array, cwd_jstring) catch return c.JNI_FALSE;
     defer args.deinit();
 
     const spawned = spawnLocalShellPty(session, args, cols, rows, width_px, height_px) orelse return c.JNI_FALSE;
@@ -521,6 +511,25 @@ export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nati
         _ = c.kill(-session.child_pid, c.SIGWINCH);
     }
     return c.JNI_TRUE;
+}
+
+/// Waits up to [timeout_ms] for the shell to be reaped after its PTY closed and
+/// returns its exit status, or -1 when it has not exited (something else still
+/// holds the PTY open, or the session never started).
+export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nativeWaitExit(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, timeout_ms: c.jint) callconv(.c) c.jint {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return -1;
+    const step_us = 10_000;
+    var waited_us: i64 = 0;
+    const limit_us: i64 = @as(i64, @max(timeout_ms, 0)) * 1000;
+    while (true) {
+        reapChild(session);
+        if (session.exit_status) |status| return status;
+        if (session.child_pid <= 0 or waited_us >= limit_us) return -1;
+        _ = c.usleep(step_us);
+        waited_us += step_us;
+    }
 }
 
 export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nativeGetLastError(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jstring {

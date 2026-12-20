@@ -2,6 +2,7 @@ package com.jossephus.chuchu.service.terminal
 
 import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.HostProfile
+import com.jossephus.chuchu.model.LocalEnvironment
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.plugin.Registry
@@ -29,6 +30,8 @@ data class TabSpec(
     val transportId: String? = null,
     val transportTarget: TransportTarget? = null,
     val tmuxSessionIdentity: TmuxSessionIdentity? = null,
+    /** Only meaningful for Transport.LocalShell. */
+    val localEnvironment: LocalEnvironment = LocalEnvironment.Android,
 ) {
     val attachedTargetHint: String?
         get() = transportTarget?.takeUnless { it.creates }?.value
@@ -36,14 +39,15 @@ data class TabSpec(
     val sessionKey: String
         get() =
             when (transport) {
-                Transport.LocalShell -> "local-shell"
+                Transport.LocalShell ->
+                    if (localEnvironment == LocalEnvironment.Linux) "local-linux" else "local-shell"
                 else -> hostId?.let { "host:$it" } ?: "${transport.name}:$username@$host:$port"
             }
 
     val notificationLabel: String
         get() {
             if (transport == Transport.LocalShell) {
-                return displayName.takeIf { it.isNotBlank() } ?: "local shell"
+                return displayName.takeIf { it.isNotBlank() } ?: defaultLocalLabel
             }
             val target = transport.endpoint(username, host, port)
             return if (displayName.isNotBlank()) "$displayName  ·  $target" else target
@@ -52,9 +56,16 @@ data class TabSpec(
     val tabLabel: String
         get() =
             when (transport) {
-                Transport.LocalShell -> displayName.takeIf { it.isNotBlank() } ?: "local shell"
+                Transport.LocalShell -> displayName.takeIf { it.isNotBlank() } ?: defaultLocalLabel
                 else -> displayName.takeIf { it.isNotBlank() } ?: if (transport.needsUsername) "$username@$host" else host
             }
+
+    private val defaultLocalLabel: String
+        get() = if (localEnvironment == LocalEnvironment.Linux) "linux" else "local shell"
+
+    /** A local tab running [environment]; the drawer and tab list group by this. */
+    fun isLocal(environment: LocalEnvironment): Boolean =
+        hostId == null && transport == Transport.LocalShell && localEnvironment == environment
 
     val usesRuntimeMultiplexer: Boolean
         get() = multiplexer != null && transport.hostsMultiplexer

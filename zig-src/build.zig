@@ -298,6 +298,40 @@ fn linkTailnetArchive(
     lib.root_module.linkSystemLibrary("m", .{});
 }
 
+/// Libc configuration for the NDK sysroot of one Android target.
+fn ndkLibC(b: *std.Build, target: std.Target, ndk_home: []const u8) std.Build.LazyPath {
+    const android_target = ndk.getAndroidTriple(target) catch {
+        std.debug.panic("target must be Android", .{});
+    };
+    const ndk_sysroot = b.pathJoin(&.{ ndk_home, "toolchains", "llvm", "prebuilt", ndkPrebuiltTag(), "sysroot" });
+    return ndk.createLibC(b, android_target, target.os.version_range.linux.android, ndk_sysroot);
+}
+
+/// Copies PRoot and its loader into jniLibs as lib*.so, the one place in an APK
+/// whose files Android lets the app execute (see src/vendor/proot/build.zig).
+fn installProot(
+    b: *std.Build,
+    update: *std.Build.Step.UpdateSourceFiles,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    ndk_home: []const u8,
+    abi_name: []const u8,
+) void {
+    const proot_dep = b.dependency("proot", .{
+        .target = target,
+        .optimize = optimize,
+        .libc_file = ndkLibC(b, target.result, ndk_home),
+    });
+    update.addCopyFileToSource(
+        proot_dep.artifact("proot").getEmittedBin(),
+        b.fmt("../android/app/src/main/jniLibs/{s}/libproot.so", .{abi_name}),
+    );
+    update.addCopyFileToSource(
+        proot_dep.artifact("proot-loader").getEmittedBin(),
+        b.fmt("../android/app/src/main/jniLibs/{s}/libproot-loader.so", .{abi_name}),
+    );
+}
+
 fn ndkUnwindArchive(b: *std.Build, ndk_home: []const u8, target: std.Target) []const u8 {
     const clang_dir = b.pathJoin(&.{ ndk_home, "toolchains", "llvm", "prebuilt", ndkPrebuiltTag(), "lib", "clang" });
     const io = b.graph.io;
@@ -342,6 +376,7 @@ pub fn build(b: *std.Build) void {
                 native_lib.getEmittedBin(),
                 b.fmt("../android/app/src/main/jniLibs/{s}/libchuchu_jni.so", .{abi_name}),
             );
+            installProot(b, update_jni_libs, resolved_target, optimize, ndk_home, abi_name);
         }
     }
 
