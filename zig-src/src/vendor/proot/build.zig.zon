@@ -11,7 +11,7 @@
         },
         .talloc_upstream = .{
             .url = "https://www.samba.org/ftp/talloc/talloc-2.4.4.tar.gz",
-            .hash = "N-V-__8AAHBpJwCrHlpGYHbQ7alhdJl1_v_h66WPDINZb2G0",
+            .hash = "N-V-__8AAHBpJwCC-BXy5blvRt1h_gMMWgPrt6wAJx9FvICa",
         },
     },
     .paths = .{

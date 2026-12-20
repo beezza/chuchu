@@ -110,7 +110,8 @@ pub fn build(b: *std.Build) void {
 
     const proot_upstream = b.dependency("proot_upstream", .{});
     const talloc_upstream = b.dependency("talloc_upstream", .{});
-    const talloc_root = talloc_upstream.path("talloc-2.4.4");
+    // Zig strips the tarball's single top-level talloc-2.4.4/ directory on fetch.
+    const talloc_root = talloc_upstream.path(".");
 
     const loader = buildLoader(b, target, proot_upstream);
     b.installArtifact(loader);
